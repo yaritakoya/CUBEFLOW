@@ -8,6 +8,20 @@ namespace {
 constexpr uint32_t kBlocksPerLine = 10;
 constexpr float kBlockSpacing = 2.0f;
 
+std::array<int, 4> GenerateProjectileIndices() {
+	std::array<int, 4> indices{};
+	for (size_t i = 0; i < indices.size(); ++i) {
+		int index = 0;
+		bool isDuplicate = false;
+		do {
+			index = 1 + rand() % (kBlocksPerLine - 2);
+			isDuplicate = std::find(indices.begin(), indices.begin() + i, index) != indices.begin() + i;
+		} while (isDuplicate);
+		indices[i] = index;
+	}
+	return indices;
+}
+
 void DeleteBlocks(std::vector<WorldTransform*>& blocks) {
 	for (WorldTransform* block : blocks) {
 		delete block;
@@ -36,6 +50,22 @@ void DrawBlocks(const std::vector<WorldTransform*>& blocks, DrawBlock drawBlock)
 		}
 	}
 }
+
+int GetPlayerSide(const Vector3& position) {
+	const float sideDistances[] = {
+		position.y + 1.0f,
+		19.0f - position.y,
+		19.0f - position.x,
+		position.x + 1.0f,
+	};
+	int closestSide = 0;
+	for (int side = 1; side < 4; ++side) {
+		if (sideDistances[side] < sideDistances[closestSide]) {
+			closestSide = side;
+		}
+	}
+	return closestSide;
+}
 } // namespace
 
 // デストラクタ
@@ -50,6 +80,8 @@ void GameScene::Release() {
 	modelBlock_ = nullptr;
 	delete modelPrediction_;
 	modelPrediction_ = nullptr;
+	delete modelDust_;
+	modelDust_ = nullptr;
 	delete debugCamera_;
 	debugCamera_ = nullptr;
 	for (Sprite* sprite : startCountdownSprites_) {
@@ -60,8 +92,34 @@ void GameScene::Release() {
 	startCountdownGlowSprite_ = nullptr;
 	delete gameOverSprite_;
 	gameOverSprite_ = nullptr;
+	delete gameOverRetrySprite_;
+	gameOverRetrySprite_ = nullptr;
+	delete gameOverTitleOptionSprite_;
+	gameOverTitleOptionSprite_ = nullptr;
+	delete gameClearSprite_;
+	gameClearSprite_ = nullptr;
+	for (ConfettiPiece& piece : clearConfetti_) {
+		delete piece.sprite;
+		piece.sprite = nullptr;
+	}
+	for (ConfettiPiece& piece : clearRainConfetti_) {
+		delete piece.sprite;
+		piece.sprite = nullptr;
+	}
 	delete gameOverDimSprite_;
 	gameOverDimSprite_ = nullptr;
+	for (Sprite* sprite : timerFrameSprites_) delete sprite;
+	timerFrameSprites_.fill(nullptr);
+	for (Sprite* sprite : menuHintSprites_) delete sprite;
+	menuHintSprites_.fill(nullptr);
+	for (Sprite* sprite : pauseMenuSprites_) delete sprite;
+	pauseMenuSprites_.fill(nullptr);
+	for (Sprite* sprite : uiTextSprites_) delete sprite;
+	uiTextSprites_.fill(nullptr);
+	for (Sprite* sprite : timerDigitSprites_) {
+		delete sprite;
+	}
+	timerDigitSprites_.fill(nullptr);
 
 	for (std::vector<WorldTransform*>& worldTransformBlockLine : worldTransformBlocks_) {
 		for (WorldTransform* worldTransformBlock : worldTransformBlockLine) {
@@ -73,7 +131,63 @@ void GameScene::Release() {
 	DeleteBlocks(blockLine1_);
 	DeleteBlocks(blockLine2_);
 	DeleteBlocks(blockLine3_);
-	DeleteBlocks(floatingBlocks_);
+}
+
+void GameScene::StartPlayerDeath() {
+	if (deathTimer_ >= 0.0f) return;
+	deathTimer_ = 0.0f;
+	playerStageVelocity_ = {};
+	for (size_t i = 0; i < burstParticles_.size(); ++i) {
+		BurstParticle& particle = burstParticles_[i];
+		const float angle = 6.2831853f * static_cast<float>(i) / static_cast<float>(burstParticles_.size());
+		const float speed = 0.16f + 0.025f * static_cast<float>(i % 5);
+		particle.transform.Initialize();
+		particle.transform.translation_ = worldTransform_.translation_;
+		particle.transform.scale_ = {0.42f, 0.42f, 0.42f};
+		particle.velocity = {cosf(angle) * speed, sinf(angle) * speed, 0.0f};
+		particle.life = 0.75f + 0.25f * static_cast<float>(i % 4) / 3.0f;
+	}
+}
+
+void GameScene::StartClearConfetti() {
+	for (size_t i = 0; i < clearConfetti_.size(); ++i) {
+		ConfettiPiece& piece = clearConfetti_[i];
+		const bool launchFromLeft = i % 2 == 0;
+		const float spread = static_cast<float>(rand() % 100) / 100.0f;
+		piece.x = launchFromLeft ? 86.0f : 1194.0f;
+		piece.y = 650.0f + static_cast<float>(rand() % 45);
+		piece.velocityX = (launchFromLeft ? 1.0f : -1.0f) * (3.0f + spread * 5.0f);
+		piece.velocityY = -(7.0f + static_cast<float>(rand() % 100) / 11.0f);
+		piece.rotation = static_cast<float>(rand() % 628) / 100.0f;
+		piece.rotationSpeed = (static_cast<float>(rand() % 100) / 100.0f - 0.5f) * 0.24f;
+		piece.life = 2.8f + static_cast<float>(rand() % 100) / 100.0f;
+	}
+	for (ConfettiPiece& piece : clearRainConfetti_) {
+		piece.life = -1.0f;
+	}
+}
+
+void GameScene::SpawnDustPuff(const Vector3& position, size_t particleCount, float strength) {
+	size_t spawned = 0;
+	for (DustParticle& particle : dustParticles_) {
+		if (particle.life > 0.0f) continue;
+		const float angle = static_cast<float>(rand() % 628) / 100.0f;
+		const float speed = (0.012f + static_cast<float>(rand() % 10) * 0.001f) * strength;
+		particle.transform.Initialize();
+		particle.transform.translation_ = {
+			position.x + cosf(angle) * 0.22f * strength,
+			position.y - 0.48f + sinf(angle) * 0.08f * strength,
+			position.z - 0.2f,
+		};
+		particle.velocity = {cosf(angle) * speed, (0.018f + static_cast<float>(rand() % 10) * 0.002f) * strength, 0.0f};
+		particle.maxLife = 0.38f + static_cast<float>(rand() % 20) * 0.01f;
+		particle.life = particle.maxLife;
+		const float size = (0.06f + static_cast<float>(rand() % 6) * 0.01f) * strength;
+		particle.transform.scale_ = {size, size, size};
+		particle.transform.matWorld_ = MakeAffineMatrix(particle.transform.scale_, particle.transform.rotation_, particle.transform.translation_);
+		particle.transform.TransferMatrix();
+		if (++spawned >= particleCount) break;
+	}
 }
 
 // ブロックBの生成
@@ -98,8 +212,13 @@ void GameScene::Initialize() {
 	animationTimer_ = 0.0f;
 	skyTexture_ = 0;
 	blockAnimation_ = BlockAnimation::Wave;
+	gimmickSchedulePhase_ = 0;
+	gimmickScheduleStep_ = 0;
 	stageRotation_ = 0.0f;
 	targetStageRotation_ = 0.0f;
+	playerGravityStageRotation_ = 0.0f;
+	stageRotationTimer_ = 0.0f;
+	isStageRotating_ = false;
 	isPlayerGrounded_ = false;
 	isDebugCameraActive_ = false;
 	modelBlock_ = Model::Create();
@@ -109,15 +228,32 @@ void GameScene::Initialize() {
 	playerDamageTimer_ = 0.0f;
 	deathTimer_ = -1.0f;
 	isGameOver_ = false;
+	isGameClear_ = false;
+	gameClearTimer_ = 0.0f;
+	gameTimer_ = 30.0f;
 	gameOverTimer_ = 0.0f;
 	isReturnToTitleRequested_ = false;
+	isRetryRequested_ = false;
+	isPaused_ = false;
+	pauseMenuSelection_ = 0;
 	for (BurstParticle& particle : burstParticles_) {
 		particle.transform.Initialize();
 		particle.life = 0.0f;
 	}
+	for (DustParticle& particle : dustParticles_) {
+		particle.transform.Initialize();
+		particle.life = 0.0f;
+		particle.maxLife = 0.0f;
+	}
+	dustEmissionTimer_ = 0.0f;
 	if (modelPrediction_) {
 		modelPrediction_->SetAlpha(0.3f);
 	}
+	modelDust_ = Model::CreateSphere(8, 8);
+	if (modelDust_) {
+		modelDust_->SetAlpha(0.72f);
+	}
+	dustParticleColor_.Initialize();
 	for (WorldTransform& predictionTransform : predictionTransforms_) {
 		predictionTransform.Initialize();
 	}
@@ -138,26 +274,94 @@ void GameScene::Initialize() {
 	if (startCountdownGlowSprite_) {
 		startCountdownGlowSprite_->SetSize({860.0f, 265.0f});
 	}
-	gameOverSprite_ = Sprite::Create(TextureManager::Load("gameOver.png"), {349.5f, 266.5f});
+	gameOverSprite_ = Sprite::Create(TextureManager::Load("gameOver.png"), {0.0f, 0.0f});
 	if (gameOverSprite_) {
 		gameOverSprite_->SetSize({581.0f, 187.0f});
 		gameOverSprite_->SetColor({1.0f, 1.0f, 1.0f, 0.0f});
+	}
+	gameOverRetrySprite_ = Sprite::Create(TextureManager::Load("gameOverRetry.png"), {0.0f, 0.0f});
+	if (gameOverRetrySprite_) gameOverRetrySprite_->SetSize({240.0f, 50.0f});
+	gameOverTitleOptionSprite_ = Sprite::Create(TextureManager::Load("gameOverTitleOption.png"), {0.0f, 0.0f});
+	if (gameOverTitleOptionSprite_) gameOverTitleOptionSprite_->SetSize({240.0f, 50.0f});
+	gameClearSprite_ = Sprite::Create(TextureManager::Load("gameClear.png"), {349.5f, 266.5f});
+	if (gameClearSprite_) {
+		gameClearSprite_->SetSize({581.0f, 187.0f});
+	}
+	const uint32_t confettiTexture = TextureManager::Load("white1x1.png");
+	const Vector4 confettiColors[] = {
+		{1.0f, 0.22f, 0.25f, 1.0f}, {1.0f, 0.78f, 0.12f, 1.0f},
+		{0.2f, 0.85f, 0.48f, 1.0f}, {0.2f, 0.62f, 1.0f, 1.0f},
+		{0.78f, 0.38f, 1.0f, 1.0f}, {1.0f, 0.48f, 0.72f, 1.0f},
+	};
+	for (size_t i = 0; i < clearConfetti_.size(); ++i) {
+		ConfettiPiece& piece = clearConfetti_[i];
+		piece.x = 0.0f;
+		piece.y = 0.0f;
+		piece.life = 0.0f;
+		piece.color = confettiColors[i % 6];
+		piece.sprite = Sprite::Create(confettiTexture, {piece.x, piece.y}, piece.color);
+		if (piece.sprite) {
+			piece.sprite->SetSize({5.0f + static_cast<float>(rand() % 6), 10.0f + static_cast<float>(rand() % 9)});
+		}
+	}
+	for (size_t i = 0; i < clearRainConfetti_.size(); ++i) {
+		ConfettiPiece& piece = clearRainConfetti_[i];
+		piece.life = -1.0f;
+		piece.color = confettiColors[(i + 2) % 6];
+		piece.sprite = Sprite::Create(confettiTexture, {0.0f, 0.0f}, piece.color);
+		if (piece.sprite) {
+			piece.sprite->SetSize({5.0f + static_cast<float>(rand() % 6), 10.0f + static_cast<float>(rand() % 9)});
+		}
 	}
 	gameOverDimSprite_ = Sprite::Create(TextureManager::Load("black1x1.png"), {0.0f, 0.0f});
 	if (gameOverDimSprite_) {
 		gameOverDimSprite_->SetSize({1280.0f, 720.0f});
 		gameOverDimSprite_->SetColor({0.0f, 0.0f, 0.0f, 0.0f});
 	}
+	const uint32_t uiPixelTexture = TextureManager::Load("white1x1.png");
+	auto createUiRects = [uiPixelTexture](auto& sprites) {
+		for (Sprite*& sprite : sprites) {
+			sprite = Sprite::Create(uiPixelTexture, {0.0f, 0.0f});
+		}
+	};
+	createUiRects(timerFrameSprites_);
+	createUiRects(menuHintSprites_);
+	createUiRects(pauseMenuSprites_);
+	const char* uiTextTextures[] = {"uiMenuLabel.png", "uiTimeLabel.png", "uiPauseTitle.png", "uiResume.png", "uiRetry.png", "uiTitleOption.png", "uiPauseControls.png"};
+	const Vector2 uiTextSizes[] = {{146.0f, 34.0f}, {54.0f, 23.0f}, {172.0f, 42.0f}, {120.0f, 32.0f}, {100.0f, 32.0f}, {100.0f, 32.0f}, {360.0f, 28.0f}};
+	for (size_t i = 0; i < uiTextSprites_.size(); ++i) {
+		uiTextSprites_[i] = Sprite::Create(TextureManager::Load(uiTextTextures[i]), {0.0f, 0.0f});
+		if (uiTextSprites_[i]) uiTextSprites_[i]->SetSize(uiTextSizes[i]);
+	}
+	const uint32_t digitTexture = TextureManager::Load("timerDigits.png");
+	for (size_t i = 0; i < timerDigitSprites_.size(); ++i) {
+		timerDigitSprites_[i] = Sprite::Create(digitTexture, {590.0f + static_cast<float>(i) * 48.0f, 34.0f});
+		if (timerDigitSprites_[i]) {
+			timerDigitSprites_[i]->SetSize({44.0f, 52.0f});
+		}
+	}
 
 	// プレイヤーもブロックと同じ3Dモデルで描画する。
 	worldTransform_.Initialize();
 	playerStagePosition_ = {8.0f, 9.0f, 0.0f};
 	worldTransform_.translation_ = playerStagePosition_;
-	worldTransform_.scale_ = {0.75f, 0.75f, 0.75f};
+	worldTransform_.scale_ = {0.55f, 0.55f, 0.55f};
 	worldTransform_.matWorld_ = MakeAffineMatrix(worldTransform_.scale_, worldTransform_.rotation_, worldTransform_.translation_);
 	worldTransform_.TransferMatrix();
+	followHazardStagePosition_ = {9.0f, 16.0f, 0.0f};
+	isFollowHazardActive_ = false;
+	followHazardTransform_.Initialize();
+	followHazardTransform_.scale_ = {0.62f, 0.62f, 0.62f};
+	followHazardTransform_.translation_ = followHazardStagePosition_;
+	followHazardTransform_.matWorld_ = MakeAffineMatrix(followHazardTransform_.scale_, followHazardTransform_.rotation_, followHazardTransform_.translation_);
+	followHazardTransform_.TransferMatrix();
 	playerStageVelocity_ = {};
 	playerJumpCount_ = 0;
+	isPlayerJumpSpinning_ = false;
+	isPlayerSpinAroundY_ = false;
+	playerJumpSpinAngle_ = 0.0f;
+	playerFacingDirection_ = 1.0f;
+	playerJumpSpinDirection_ = 1.0f;
 
 	camera_.Initialize();
 	// ステージ外枠（X/Y: -2〜20）の中心を見るように配置する。
@@ -211,34 +415,25 @@ void GameScene::Initialize() {
 	}
 
 	// 1番用の初期値
-	waveLine_ = rand() % 4;
+	waveLine_ = 0;
 	isWaveReverse_ = (rand() % 2) != 0;
 	waveTimer_ = 0.0f;
 
 	// 2番用の初期値
-	oddEvenLine_ = rand() % 4;
+	oddEvenLine_ = 0;
 	oddEvenTimer_ = 0.0f;
 
 	// 3番用の初期値
-	for (int& index : randomIndices_) {
-		index = rand() % 10;
-	}
+	randomIndices_ = GenerateProjectileIndices();
 	randomTimer_ = 0.0f;
+	// 5番用の初期値
+	halfFloorTimer_ = 0.0f;
+	isHalfFloorLeft_ = true;
 
 	// ブロックB・C・Dを生成
 	InitializeBlockLine1();
 	InitializeBlockLine2();
 	InitializeBlockLine3();
-
-	// 重力がどの方向を向いても足場に届くよう、中央の上下左右へ対称に配置する。
-	for (const Vector3& position : {Vector3{9.0f, 5.0f, 0.0f}, Vector3{9.0f, 13.0f, 0.0f}, Vector3{5.0f, 9.0f, 0.0f}, Vector3{13.0f, 9.0f, 0.0f}}) {
-		WorldTransform* block = new WorldTransform();
-		block->Initialize();
-		block->translation_ = position;
-		block->matWorld_ = MakeAffineMatrix(block->scale_, block->rotation_, block->translation_);
-		block->TransferMatrix();
-		floatingBlocks_.push_back(block);
-	}
 
 	// デバッグカメラ
 	debugCamera_ = new DebugCamera(1280, 720);
@@ -251,20 +446,216 @@ void GameScene::BeginStartCountdown() {
 
 // 更新
 void GameScene::Update() {
-	// タイトルと同じ速度で天球を回し、常にカメラを中心に置く。
-	skySphereTransform_.rotation_.y += 0.02f * 0.025f;
-	skySphereTransform_.translation_ = camera_.translation_;
-	skySphereTransform_.matWorld_ = MakeAffineMatrix(skySphereTransform_.scale_, skySphereTransform_.rotation_, skySphereTransform_.translation_);
-	skySphereTransform_.TransferMatrix();
+	if (isRetryRequested_ || isReturnToTitleRequested_) return;
 	if (!isStartCountdownReady_) {
 		return;
 	}
 
 	// 3、2、1、STARTの演出が終わるまで、物理・入力・ブロックアニメーションを停止する。
 	if (isStartCountdownActive_) {
+		skySphereTransform_.rotation_.y += 0.02f * 0.025f;
+		skySphereTransform_.translation_ = camera_.translation_;
+		skySphereTransform_.matWorld_ = MakeAffineMatrix(skySphereTransform_.scale_, skySphereTransform_.rotation_, skySphereTransform_.translation_);
+		skySphereTransform_.TransferMatrix();
 		startCountdownTimer_ += 1.0f / 60.0f;
+		camera_.translation_ = {worldTransform_.translation_.x, worldTransform_.translation_.y, -14.0f};
+		camera_.UpdateMatrix();
 		if (startCountdownTimer_ >= 3.7f) {
 			isStartCountdownActive_ = false;
+		}
+		return;
+	}
+	Input* input = Input::GetInstance();
+	if (isPaused_) {
+		if (input->TriggerKey(DIK_ESCAPE)) {
+			isPaused_ = false;
+			return;
+		}
+		if (input->TriggerKey(DIK_UP) || input->TriggerKey(DIK_W)) {
+			pauseMenuSelection_ = (pauseMenuSelection_ + 2) % 3;
+		}
+		if (input->TriggerKey(DIK_DOWN) || input->TriggerKey(DIK_S)) {
+			pauseMenuSelection_ = (pauseMenuSelection_ + 1) % 3;
+		}
+		bool activateSelection = input->TriggerKey(DIK_RETURN) || input->TriggerKey(DIK_SPACE);
+		if (input->IsTriggerMouse(0)) {
+			const Vector2& mouse = input->GetMousePosition();
+			if (mouse.x >= 490.0f && mouse.x <= 790.0f) {
+				for (int item = 0; item < 3; ++item) {
+					const float top = 310.0f + item * 60.0f;
+					if (mouse.y >= top && mouse.y <= top + 48.0f) {
+						pauseMenuSelection_ = item;
+						activateSelection = true;
+						break;
+					}
+				}
+			}
+		}
+		if (activateSelection) {
+			if (pauseMenuSelection_ == 0) {
+				isPaused_ = false;
+			} else if (pauseMenuSelection_ == 1) {
+				isRetryRequested_ = true;
+			} else {
+				isReturnToTitleRequested_ = true;
+			}
+		}
+		return;
+	}
+	if (!isGameOver_ && !isGameClear_ && input->TriggerKey(DIK_ESCAPE)) {
+		isPaused_ = true;
+		pauseMenuSelection_ = 0;
+		return;
+	}
+	if (input->IsTriggerMouse(0)) {
+		const Vector2& mouse = input->GetMousePosition();
+		if (mouse.x >= 36.0f && mouse.x <= 194.0f && mouse.y >= 28.0f && mouse.y <= 74.0f && !isGameOver_ && !isGameClear_) {
+			isPaused_ = true;
+			pauseMenuSelection_ = 0;
+			return;
+		}
+	}
+	// タイトルと同じ速度で天球を回し、常にカメラを中心に置く。
+	skySphereTransform_.rotation_.y += 0.02f * 0.025f;
+	skySphereTransform_.translation_ = camera_.translation_;
+	skySphereTransform_.matWorld_ = MakeAffineMatrix(skySphereTransform_.scale_, skySphereTransform_.rotation_, skySphereTransform_.translation_);
+	skySphereTransform_.TransferMatrix();
+	// 砂埃は短時間で広がりながら薄くなる。
+	for (DustParticle& particle : dustParticles_) {
+		if (particle.life <= 0.0f) continue;
+		particle.life -= 1.0f / 60.0f;
+		particle.transform.translation_.x += particle.velocity.x;
+		particle.transform.translation_.y += particle.velocity.y;
+		particle.velocity.y -= 0.0008f;
+		const float age = 1.0f - particle.life / particle.maxLife;
+		const float scale = 0.07f + age * 0.10f;
+		particle.transform.scale_ = {scale, scale, scale};
+		particle.transform.matWorld_ = MakeAffineMatrix(particle.transform.scale_, particle.transform.rotation_, particle.transform.translation_);
+		particle.transform.TransferMatrix();
+	}
+	const Vector3 cameraTarget = {9.0f, 9.0f, -31.0f};
+	constexpr float cameraReturnSpeed = 0.035f;
+	camera_.translation_.x += (cameraTarget.x - camera_.translation_.x) * cameraReturnSpeed;
+	camera_.translation_.y += (cameraTarget.y - camera_.translation_.y) * cameraReturnSpeed;
+	camera_.translation_.z += (cameraTarget.z - camera_.translation_.z) * cameraReturnSpeed;
+	camera_.UpdateMatrix();
+	if (!isGameOver_ && !isGameClear_ && Input::GetInstance()->TriggerKey(DIK_BACK)) {
+		isGameClear_ = true;
+		gameClearTimer_ = 0.0f;
+		StartClearConfetti();
+		return;
+	}
+	if (!isGameOver_ && !isGameClear_) {
+		gameTimer_ = (std::max)(0.0f, gameTimer_ - 1.0f / 60.0f);
+		if (gameTimer_ <= 0.0f) {
+			isGameClear_ = true;
+			gameClearTimer_ = 0.0f;
+			StartClearConfetti();
+		}
+	}
+	if (!isGameOver_ && !isGameClear_) {
+		const float elapsedGameTime = 30.0f - gameTimer_;
+		const int activePhase = elapsedGameTime < 10.0f ? 0 : (elapsedGameTime < 20.0f ? 1 : 2);
+		if (activePhase != gimmickSchedulePhase_) {
+			// 10秒ごとの区間開始時は、指定列の先頭（1番）から始める。
+			gimmickSchedulePhase_ = activePhase;
+			gimmickScheduleStep_ = 0;
+			blockAnimation_ = BlockAnimation::Wave;
+			waveTimer_ = 0.0f;
+			waveLine_ = GetPlayerSide(playerStagePosition_);
+			isWaveReverse_ = (rand() % 2) != 0;
+			oddEvenTimer_ = 0.0f;
+			oddEvenLine_ = GetPlayerSide(playerStagePosition_);
+			randomTimer_ = 0.0f;
+			randomIndices_ = GenerateProjectileIndices();
+			halfFloorTimer_ = 0.0f;
+			if (activePhase == 2) {
+				// 6番は残り10秒で初めて出現し、プレイヤーから最も遠い角を追跡開始位置にする。
+				static constexpr std::array<Vector3, 4> spawnCorners = {{
+					{1.0f, 1.0f, 0.0f}, {1.0f, 17.0f, 0.0f},
+					{17.0f, 1.0f, 0.0f}, {17.0f, 17.0f, 0.0f},
+				}};
+				float farthestDistanceSquared = -1.0f;
+				for (const Vector3& corner : spawnCorners) {
+					const float deltaX = corner.x - playerStagePosition_.x;
+					const float deltaY = corner.y - playerStagePosition_.y;
+					const float distanceSquared = deltaX * deltaX + deltaY * deltaY;
+					if (distanceSquared > farthestDistanceSquared) {
+						farthestDistanceSquared = distanceSquared;
+						followHazardStagePosition_ = corner;
+					}
+				}
+				isFollowHazardActive_ = true;
+			}
+		}
+	}
+	if (isGameClear_) {
+		gameClearTimer_ += 1.0f / 60.0f;
+		for (ConfettiPiece& piece : clearConfetti_) {
+			if (piece.life <= 0.0f) continue;
+			piece.life -= 1.0f / 60.0f;
+			piece.x += piece.velocityX;
+			piece.y += piece.velocityY;
+			piece.velocityY += 0.18f;
+			piece.rotation += piece.rotationSpeed;
+		}
+		if (gameClearTimer_ >= 0.8f) {
+			for (ConfettiPiece& piece : clearRainConfetti_) {
+				if (piece.life < 0.0f) {
+					piece.x = static_cast<float>(rand() % 1280);
+					piece.y = -static_cast<float>(rand() % 720) - 16.0f;
+					piece.velocityX = (static_cast<float>(rand() % 100) / 100.0f - 0.5f) * 0.7f;
+					piece.velocityY = 2.0f + static_cast<float>(rand() % 100) / 35.0f;
+					piece.rotation = static_cast<float>(rand() % 628) / 100.0f;
+					piece.rotationSpeed = (static_cast<float>(rand() % 100) / 100.0f - 0.5f) * 0.08f;
+					piece.life = 1.0f;
+				}
+				piece.x += piece.velocityX;
+				piece.y += piece.velocityY;
+				piece.rotation += piece.rotationSpeed;
+				if (piece.y > 735.0f) {
+					piece.y = -static_cast<float>(rand() % 180) - 12.0f;
+					piece.x = static_cast<float>(rand() % 1280);
+				}
+			}
+		}
+		if (gameClearTimer_ >= 3.0f) {
+			const float quarterTurn = 3.141592f * 0.5f;
+			const float gravityRotation = roundf(stageRotation_ / quarterTurn) * quarterTurn;
+			playerStageVelocity_.x -= sinf(gravityRotation) * 0.025f;
+			playerStageVelocity_.y -= cosf(gravityRotation) * 0.025f;
+			playerStagePosition_.x += playerStageVelocity_.x;
+			playerStagePosition_.y += playerStageVelocity_.y;
+			const float playerHalfSize = worldTransform_.scale_.x;
+			if (playerStagePosition_.x < -1.0f + playerHalfSize) {
+				playerStagePosition_.x = -1.0f + playerHalfSize;
+				playerStageVelocity_.x = 0.0f;
+			} else if (playerStagePosition_.x > 19.0f - playerHalfSize) {
+				playerStagePosition_.x = 19.0f - playerHalfSize;
+				playerStageVelocity_.x = 0.0f;
+			}
+			if (playerStagePosition_.y < -1.0f + playerHalfSize) {
+				playerStagePosition_.y = -1.0f + playerHalfSize;
+				playerStageVelocity_.y = 0.0f;
+			} else if (playerStagePosition_.y > 19.0f - playerHalfSize) {
+				playerStagePosition_.y = 19.0f - playerHalfSize;
+				playerStageVelocity_.y = 0.0f;
+			}
+			const float offsetX = playerStagePosition_.x - 9.0f;
+			const float offsetY = playerStagePosition_.y - 9.0f;
+			worldTransform_.translation_ = {
+				9.0f + offsetX * cosf(stageRotation_) - offsetY * sinf(stageRotation_),
+				9.0f + offsetX * sinf(stageRotation_) + offsetY * cosf(stageRotation_),
+				playerStagePosition_.z,
+			};
+			worldTransform_.matWorld_ = MakeAffineMatrix(worldTransform_.scale_, worldTransform_.rotation_, worldTransform_.translation_);
+			worldTransform_.TransferMatrix();
+		}
+		for (int key = 0; key < 256; ++key) {
+			if (input->TriggerKey(static_cast<BYTE>(key))) {
+				isReturnToTitleRequested_ = true;
+			break;
+			}
 		}
 		return;
 	}
@@ -285,14 +676,12 @@ void GameScene::Update() {
 		if (deathTimer_ >= 1.0f) {
 			isGameOver_ = true;
 			gameOverTimer_ += 1.0f / 60.0f;
-			// フェード完了後もしばらく表示を保ち、通常のキーボードキーだけを遷移入力として見る。
-			if (gameOverTimer_ >= 3.0f) {
-				Input* input = Input::GetInstance();
-				for (int key = DIK_ESCAPE; key <= DIK_F12; ++key) {
-					if (input->TriggerKey(static_cast<BYTE>(key))) {
-						isReturnToTitleRequested_ = true;
-						break;
-					}
+			// フェードが終わり、操作案内が読めるようになったらR/Tを受け付ける。
+			if (gameOverTimer_ >= 1.85f) {
+				if (input->TriggerKey(DIK_R)) {
+					isRetryRequested_ = true;
+				} else if (input->TriggerKey(DIK_T)) {
+					isReturnToTitleRequested_ = true;
 				}
 			}
 		}
@@ -304,15 +693,28 @@ void GameScene::Update() {
 
 	// アニメーションタイマーは1フレームごとに0.03進むため、60fps換算の0.8秒分を待つ。
 	constexpr float wavePreviewDelay = 1.44f;
+	constexpr float projectileTravelTime = 2.0f;
 	animationTimer_ += 0.03f;
-
+	if (!isStageRotating_ && !isGameOver_) {
+		stageRotationTimer_ += 1.0f / 60.0f;
+		if (stageRotationTimer_ >= 10.0f) {
+			stageRotationTimer_ = 0.0f;
+			isStageRotating_ = true;
+			const float turnDirection = (rand() % 2 == 0) ? 1.0f : -1.0f;
+			targetStageRotation_ += turnDirection * (3.141592f * 0.5f);
+		}
+	}
 	// Eキーで時計回り、Qキーで逆回転する。
 	if (!isGameOver_) {
 		if (Input::GetInstance()->TriggerKey(DIK_E)) {
 			targetStageRotation_ += 3.141592f * 0.5f;
+			isStageRotating_ = true;
+			stageRotationTimer_ = 0.0f;
 		}
 		if (Input::GetInstance()->TriggerKey(DIK_Q)) {
 			targetStageRotation_ -= 3.141592f * 0.5f;
+			isStageRotating_ = true;
+			stageRotationTimer_ = 0.0f;
 		}
 	}
 
@@ -321,26 +723,45 @@ void GameScene::Update() {
 	const float rotationDifference = targetStageRotation_ - stageRotation_;
 	if (fabsf(rotationDifference) <= rotationStep) {
 		stageRotation_ = targetStageRotation_;
+		isStageRotating_ = false;
 	} else {
 		stageRotation_ += rotationDifference > 0.0f ? rotationStep : -rotationStep;
 	}
 
 	// ステージ回転後の重力方向。ゲームオーバー中は押し戻し判定を止めるが、値は共通で使う。
-	const float gravity = 0.02f;
+	const float gravity = 0.025f;
 	const float quarterTurn = 3.141592f * 0.5f;
-	const float gravityStageRotation = roundf(stageRotation_ / quarterTurn) * quarterTurn;
+	// 回転中は到着先の向きを基準にして、回転開始フレームから重力を切り替える。
+	const float gravityReferenceRotation = isStageRotating_ ? targetStageRotation_ : stageRotation_;
+	const float gravityStageRotation = roundf(gravityReferenceRotation / quarterTurn) * quarterTurn;
+	const float gravityTurn = gravityStageRotation - playerGravityStageRotation_;
+	if (fabsf(gravityTurn) > 0.0001f) {
+		// 重力方向の切り替えに合わせて慣性も回し、前の方向へ流れ続けないようにする。
+		const float cosine = cosf(gravityTurn);
+		const float sine = sinf(gravityTurn);
+		const Vector3 previousVelocity = playerStageVelocity_;
+		playerStageVelocity_.x = previousVelocity.x * cosine + previousVelocity.y * sine;
+		playerStageVelocity_.y = -previousVelocity.x * sine + previousVelocity.y * cosine;
+		playerGravityStageRotation_ = gravityStageRotation;
+	}
 	const float gravityX = -sinf(gravityStageRotation) * gravity;
 	const float gravityY = -cosf(gravityStageRotation) * gravity;
+	const bool wasPlayerGrounded = isPlayerGrounded_;
+	bool didPlayerJumpThisFrame = false;
+	float moveDirection = 0.0f;
 	if (!isGameOver_) {
 	// ワールド下向きの重力をステージ座標へ変換して適用する。
 	const float playerHalfSize = worldTransform_.scale_.x;
-	Input* input = Input::GetInstance();
-	float moveDirection = 0.0f;
 	if (input->PushKey(DIK_A)) {
 		moveDirection -= 1.0f;
 	}
 	if (input->PushKey(DIK_D)) {
 		moveDirection += 1.0f;
+	}
+	if (moveDirection < 0.0f) {
+		playerFacingDirection_ = -1.0f;
+	} else if (moveDirection > 0.0f) {
+		playerFacingDirection_ = 1.0f;
 	}
 
 	// A/Dの画面左右移動をステージ座標へ変換する。
@@ -355,8 +776,20 @@ void GameScene::Update() {
 		const float jumpSpeed = 0.45f;
 		playerStageVelocity_.x = sinf(gravityStageRotation) * jumpSpeed;
 		playerStageVelocity_.y = cosf(gravityStageRotation) * jumpSpeed;
+		isPlayerSpinAroundY_ = moveDirection == 0.0f;
+		playerJumpSpinDirection_ = isPlayerSpinAroundY_ ? 1.0f : playerFacingDirection_;
+		playerJumpSpinAngle_ = 0.0f;
+		isPlayerJumpSpinning_ = true;
 		isPlayerGrounded_ = false;
+		didPlayerJumpThisFrame = true;
 		++playerJumpCount_;
+	}
+	if (isPlayerJumpSpinning_) {
+		playerJumpSpinAngle_ += 0.22f * playerJumpSpinDirection_;
+		if (fabsf(playerJumpSpinAngle_) >= 6.2831853f) {
+			playerJumpSpinAngle_ = 0.0f;
+			isPlayerJumpSpinning_ = false;
+		}
 	}
 	playerStageVelocity_.x += gravityX;
 	playerStageVelocity_.y += gravityY;
@@ -398,16 +831,31 @@ void GameScene::Update() {
 		playerStageCenterY + offsetX * playerStageSine + offsetY * playerStageCosine,
 		playerStagePosition_.z,
 	};
-	worldTransform_.rotation_.z = stageRotation_;
+	worldTransform_.rotation_.y = isPlayerSpinAroundY_ ? playerJumpSpinAngle_ : 0.0f;
+	worldTransform_.rotation_.z = stageRotation_ + (isPlayerSpinAroundY_ ? 0.0f : playerJumpSpinAngle_);
 	worldTransform_.matWorld_ = MakeAffineMatrix(worldTransform_.scale_, worldTransform_.rotation_, worldTransform_.translation_);
 	worldTransform_.TransferMatrix();
+	}
+
+	// 空中の赤いブロックがプレイヤーをゆっくり追いかける。
+	if (isFollowHazardActive_ && !isGameOver_) {
+		const float chaseX = playerStagePosition_.x - followHazardStagePosition_.x;
+		const float chaseY = playerStagePosition_.y - followHazardStagePosition_.y;
+		const float chaseDistance = sqrtf(chaseX * chaseX + chaseY * chaseY);
+		constexpr float kFollowHazardSpeed = 0.025f;
+		if (chaseDistance > 0.001f) {
+			const float step = (std::min)(kFollowHazardSpeed, chaseDistance);
+			followHazardStagePosition_.x += chaseX / chaseDistance * step;
+			followHazardStagePosition_.y += chaseY / chaseDistance * step;
+		}
 	}
 
 	// ============================================================
 	// 1番 Wave
 	// ============================================================
 
-	if (blockAnimation_ == BlockAnimation::Wave) {
+	bool isBlockBehaviorFinished = false;
+	if (!isStageRotating_ && blockAnimation_ == BlockAnimation::Wave) {
 		// 波の位置を進める
 		waveTimer_ += 0.03f;
 
@@ -419,15 +867,10 @@ void GameScene::Update() {
 
 		// 最後のブロックまでWaveが完全に終了したら次の列へ
 		if (waveTimer_ >= waveEnd) {
+			isBlockBehaviorFinished = true;
 			waveTimer_ = 0.0f;
 
-			int newLine;
-
-			do {
-				newLine = rand() % 4;
-			} while (newLine == waveLine_);
-
-			waveLine_ = newLine;
+			waveLine_ = GetPlayerSide(playerStagePosition_);
 			isWaveReverse_ = (rand() % 2) != 0;
 		}
 	}
@@ -436,19 +879,14 @@ void GameScene::Update() {
 	// 2番 OddEven
 	// ============================================================
 
-	if (blockAnimation_ == BlockAnimation::OddEven) {
+	if (!isStageRotating_ && blockAnimation_ == BlockAnimation::OddEven) {
 		oddEvenTimer_ += 0.03f;
 
 		if (oddEvenTimer_ >= 2.0f * (wavePreviewDelay + 1.0f)) {
+			isBlockBehaviorFinished = true;
 			oddEvenTimer_ = 0.0f;
 
-			int newLine;
-
-			do {
-				newLine = rand() % 4;
-			} while (newLine == oddEvenLine_);
-
-			oddEvenLine_ = newLine;
+			oddEvenLine_ = GetPlayerSide(playerStagePosition_);
 		}
 	}
 
@@ -456,19 +894,30 @@ void GameScene::Update() {
 	// 3番 Random
 	// ============================================================
 
-	if (blockAnimation_ == BlockAnimation::Random) {
+	if (!isStageRotating_ && blockAnimation_ == BlockAnimation::Random) {
 		randomTimer_ += 0.03f;
 
-		if (randomTimer_ >= wavePreviewDelay + 1.0f) {
+		if (randomTimer_ >= wavePreviewDelay + projectileTravelTime) {
+			isBlockBehaviorFinished = true;
 			randomTimer_ = 0.0f;
-
-			for (int& index : randomIndices_) {
-				index = rand() % 10;
-			}
+		}
+	}
+	// ============================================================
+	// 5番 HalfFloor: 地面ブロックの左半分か右半分がせり上がる。
+	// ============================================================
+	if (!isStageRotating_ && blockAnimation_ == BlockAnimation::HalfFloor) {
+		halfFloorTimer_ += 0.03f;
+		if (halfFloorTimer_ >= wavePreviewDelay + 1.0f) {
+			isBlockBehaviorFinished = true;
 		}
 	}
 
+
 	const float kBlockSize = 2.0f;
+	// 伸びるブロックは基準の一マス分に加えて二マス分まで伸ばす。
+	constexpr float kBlockMotionScale = 2.0f;
+	// 地面から11ワールド単位（ステージ高22の約半分）までせり上げる。
+	constexpr float kHalfFloorMaximumScale = 6.5f;
 
 	// ============================================================
 	// ブロックA
@@ -483,6 +932,7 @@ void GameScene::Update() {
 			}
 
 			float scaleY = 1.0f;
+			bool isProjectile = false;
 
 			switch (blockAnimation_) {
 
@@ -494,41 +944,55 @@ void GameScene::Update() {
 
 					// そのブロックのWaveが始まってから1.0になるまで
 					if (localTime >= 0.0f && localTime <= 1.0f) {
-						scaleY = 1.0f + sinf(localTime * 3.141592f);
+						scaleY = 1.0f + kBlockMotionScale * sinf(localTime * 3.141592f);
 					}
 				}
 				break;
 			}
 
 			case BlockAnimation::OddEven: {
-				if (oddEvenLine_ == 0) {
+				if (oddEvenLine_ == 0 && j > 0 && j + 1 < worldTransformBlocks_[i].size()) {
 					if (oddEvenTimer_ >= wavePreviewDelay && oddEvenTimer_ < wavePreviewDelay + 1.0f && j % 2 == 0) {
 						float localTime = oddEvenTimer_ - wavePreviewDelay;
-						scaleY = 1.0f + sinf(localTime * 3.141592f);
+						scaleY = 1.0f + kBlockMotionScale * sinf(localTime * 3.141592f);
 					} else if (oddEvenTimer_ >= 2.0f * wavePreviewDelay + 1.0f && oddEvenTimer_ < 2.0f * (wavePreviewDelay + 1.0f) && j % 2 == 1) {
 						float localTime = oddEvenTimer_ - (2.0f * wavePreviewDelay + 1.0f);
-						scaleY = 1.0f + sinf(localTime * 3.141592f);
+						scaleY = 1.0f + kBlockMotionScale * sinf(localTime * 3.141592f);
 					}
 				}
 				break;
 			}
 
 			case BlockAnimation::Random: {
-				if (j == static_cast<uint32_t>(randomIndices_[0]) && randomTimer_ >= wavePreviewDelay && randomTimer_ < wavePreviewDelay + 1.0f) {
-					scaleY = 1.0f + sinf((randomTimer_ - wavePreviewDelay) * 3.141592f);
+			if (j == static_cast<uint32_t>(randomIndices_[0]) && randomTimer_ >= wavePreviewDelay && randomTimer_ < wavePreviewDelay + projectileTravelTime) {
+					scaleY = 1.01f;
+					isProjectile = true;
 				}
 				break;
 			}
 
-			case BlockAnimation::Center:
+			case BlockAnimation::HalfFloor: {
+				const uint32_t firstIndex = isHalfFloorLeft_ ? 0u : 5u;
+				if (j >= firstIndex && j < firstIndex + 5u) {
+					const float localTime = halfFloorTimer_ - wavePreviewDelay;
+					if (localTime >= 0.0f && localTime <= 1.0f) {
+						scaleY = 1.0f + (kHalfFloorMaximumScale - 1.0f) * sinf(localTime * 3.141592f);
+					}
+				}
 				break;
+			}
 			}
 
 			worldTransformBlock->scale_.x = 1.0f;
+			if (isStageRotating_) {
+				scaleY = 1.0f;
+				isProjectile = false;
+			}
 			worldTransformBlock->scale_.y = scaleY;
 			worldTransformBlock->scale_.z = 1.0f;
 
-			worldTransformBlock->translation_.y = -2.0f + (scaleY - 1.0f) * kBlockSize * 0.5f;
+			const float projectileProgress = std::clamp((randomTimer_ - wavePreviewDelay) / projectileTravelTime, 0.0f, 1.0f);
+			worldTransformBlock->translation_.y = isProjectile ? -2.0f + 22.0f * projectileProgress : -2.0f + (scaleY - 1.0f) * kBlockSize * 0.5f;
 
 			worldTransformBlock->matWorld_ = MakeAffineMatrix(worldTransformBlock->scale_, worldTransformBlock->rotation_, worldTransformBlock->translation_);
 
@@ -548,6 +1012,7 @@ void GameScene::Update() {
 		}
 
 		float scaleY = 1.0f;
+		bool isProjectile = false;
 
 		switch (blockAnimation_) {
 
@@ -558,41 +1023,47 @@ void GameScene::Update() {
 				float localTime = waveTimer_ - wavePreviewDelay - wavePosition * waveLength;
 
 				if (localTime >= 0.0f && localTime <= 1.0f) {
-					scaleY = 1.0f + sinf(localTime * 3.141592f);
+					scaleY = 1.0f + kBlockMotionScale * sinf(localTime * 3.141592f);
 				}
 			}
 			break;
 		}
 
 		case BlockAnimation::OddEven: {
-			if (oddEvenLine_ == 1) {
+			if (oddEvenLine_ == 1 && j > 0 && j + 1 < blockLine1_.size()) {
 				if (oddEvenTimer_ >= wavePreviewDelay && oddEvenTimer_ < wavePreviewDelay + 1.0f && j % 2 == 0) {
 					float localTime = oddEvenTimer_ - wavePreviewDelay;
-					scaleY = 1.0f + sinf(localTime * 3.141592f);
+					scaleY = 1.0f + kBlockMotionScale * sinf(localTime * 3.141592f);
 				} else if (oddEvenTimer_ >= 2.0f * wavePreviewDelay + 1.0f && oddEvenTimer_ < 2.0f * (wavePreviewDelay + 1.0f) && j % 2 == 1) {
 					float localTime = oddEvenTimer_ - (2.0f * wavePreviewDelay + 1.0f);
-					scaleY = 1.0f + sinf(localTime * 3.141592f);
+					scaleY = 1.0f + kBlockMotionScale * sinf(localTime * 3.141592f);
 				}
 			}
 			break;
 		}
 
 		case BlockAnimation::Random: {
-			if (j == static_cast<uint32_t>(randomIndices_[1]) && randomTimer_ >= wavePreviewDelay && randomTimer_ < wavePreviewDelay + 1.0f) {
-				scaleY = 1.0f + sinf((randomTimer_ - wavePreviewDelay) * 3.141592f);
+			if (j == static_cast<uint32_t>(randomIndices_[1]) && randomTimer_ >= wavePreviewDelay && randomTimer_ < wavePreviewDelay + projectileTravelTime) {
+				scaleY = 1.01f;
+				isProjectile = true;
 			}
 			break;
 		}
 
-		case BlockAnimation::Center:
+		case BlockAnimation::HalfFloor:
 			break;
 		}
 
 		block->scale_.x = 1.0f;
+		if (isStageRotating_) {
+			scaleY = 1.0f;
+			isProjectile = false;
+		}
 		block->scale_.y = scaleY;
 		block->scale_.z = 1.0f;
 
-		block->translation_.y = 20.0f - (scaleY - 1.0f) * kBlockSize * 0.5f;
+		const float projectileProgress = std::clamp((randomTimer_ - wavePreviewDelay) / projectileTravelTime, 0.0f, 1.0f);
+		block->translation_.y = isProjectile ? 20.0f - 22.0f * projectileProgress : 20.0f - (scaleY - 1.0f) * kBlockSize * 0.5f;
 
 		block->matWorld_ = MakeAffineMatrix(block->scale_, block->rotation_, block->translation_);
 
@@ -611,6 +1082,7 @@ void GameScene::Update() {
 		}
 
 		float scaleX = 1.0f;
+		bool isProjectile = false;
 
 		switch (blockAnimation_) {
 
@@ -621,41 +1093,47 @@ void GameScene::Update() {
 				float localTime = waveTimer_ - wavePreviewDelay - wavePosition * waveLength;
 
 				if (localTime >= 0.0f && localTime <= 1.0f) {
-					scaleX = 1.0f + sinf(localTime * 3.141592f);
+					scaleX = 1.0f + kBlockMotionScale * sinf(localTime * 3.141592f);
 				}
 			}
 			break;
 		}
 
 		case BlockAnimation::OddEven: {
-			if (oddEvenLine_ == 2) {
+			if (oddEvenLine_ == 2 && i > 0 && i + 1 < blockLine2_.size()) {
 				if (oddEvenTimer_ >= wavePreviewDelay && oddEvenTimer_ < wavePreviewDelay + 1.0f && i % 2 == 0) {
 					float localTime = oddEvenTimer_ - wavePreviewDelay;
-					scaleX = 1.0f + sinf(localTime * 3.141592f);
+					scaleX = 1.0f + kBlockMotionScale * sinf(localTime * 3.141592f);
 				} else if (oddEvenTimer_ >= 2.0f * wavePreviewDelay + 1.0f && oddEvenTimer_ < 2.0f * (wavePreviewDelay + 1.0f) && i % 2 == 1) {
 					float localTime = oddEvenTimer_ - (2.0f * wavePreviewDelay + 1.0f);
-					scaleX = 1.0f + sinf(localTime * 3.141592f);
+					scaleX = 1.0f + kBlockMotionScale * sinf(localTime * 3.141592f);
 				}
 			}
 			break;
 		}
 
 		case BlockAnimation::Random: {
-			if (i == static_cast<uint32_t>(randomIndices_[2]) && randomTimer_ >= wavePreviewDelay && randomTimer_ < wavePreviewDelay + 1.0f) {
-				scaleX = 1.0f + sinf((randomTimer_ - wavePreviewDelay) * 3.141592f);
+			if (i == static_cast<uint32_t>(randomIndices_[2]) && randomTimer_ >= wavePreviewDelay && randomTimer_ < wavePreviewDelay + projectileTravelTime) {
+				scaleX = 1.01f;
+				isProjectile = true;
 			}
 			break;
 		}
 
-		case BlockAnimation::Center:
+		case BlockAnimation::HalfFloor:
 			break;
 		}
 
+		if (isStageRotating_) {
+			scaleX = 1.0f;
+			isProjectile = false;
+		}
 		block->scale_.x = scaleX;
 		block->scale_.y = 1.0f;
 		block->scale_.z = 1.0f;
 
-		block->translation_.x = 20.0f - (scaleX - 1.0f) * kBlockSize * 0.5f;
+		const float projectileProgress = std::clamp((randomTimer_ - wavePreviewDelay) / projectileTravelTime, 0.0f, 1.0f);
+		block->translation_.x = isProjectile ? 20.0f - 22.0f * projectileProgress : 20.0f - (scaleX - 1.0f) * kBlockSize * 0.5f;
 
 		block->matWorld_ = MakeAffineMatrix(block->scale_, block->rotation_, block->translation_);
 
@@ -674,6 +1152,7 @@ void GameScene::Update() {
 		}
 
 		float scaleX = 1.0f;
+		bool isProjectile = false;
 
 		switch (blockAnimation_) {
 
@@ -684,68 +1163,80 @@ void GameScene::Update() {
 				float localTime = waveTimer_ - wavePreviewDelay - wavePosition * waveLength;
 
 				if (localTime >= 0.0f && localTime <= 1.0f) {
-					scaleX = 1.0f + sinf(localTime * 3.141592f);
+					scaleX = 1.0f + kBlockMotionScale * sinf(localTime * 3.141592f);
 				}
 			}
 			break;
 		}
 
 		case BlockAnimation::OddEven: {
-			if (oddEvenLine_ == 3) {
+			if (oddEvenLine_ == 3 && i > 0 && i + 1 < blockLine3_.size()) {
 				if (oddEvenTimer_ >= wavePreviewDelay && oddEvenTimer_ < wavePreviewDelay + 1.0f && i % 2 == 0) {
 					float localTime = oddEvenTimer_ - wavePreviewDelay;
-					scaleX = 1.0f + sinf(localTime * 3.141592f);
+					scaleX = 1.0f + kBlockMotionScale * sinf(localTime * 3.141592f);
 				} else if (oddEvenTimer_ >= 2.0f * wavePreviewDelay + 1.0f && oddEvenTimer_ < 2.0f * (wavePreviewDelay + 1.0f) && i % 2 == 1) {
 					float localTime = oddEvenTimer_ - (2.0f * wavePreviewDelay + 1.0f);
-					scaleX = 1.0f + sinf(localTime * 3.141592f);
+					scaleX = 1.0f + kBlockMotionScale * sinf(localTime * 3.141592f);
 				}
 			}
 			break;
 		}
 
 		case BlockAnimation::Random: {
-			if (i == static_cast<uint32_t>(randomIndices_[3]) && randomTimer_ >= wavePreviewDelay && randomTimer_ < wavePreviewDelay + 1.0f) {
-				scaleX = 1.0f + sinf((randomTimer_ - wavePreviewDelay) * 3.141592f);
+			if (i == static_cast<uint32_t>(randomIndices_[3]) && randomTimer_ >= wavePreviewDelay && randomTimer_ < wavePreviewDelay + projectileTravelTime) {
+				scaleX = 1.01f;
+				isProjectile = true;
 			}
 			break;
 		}
 
-		case BlockAnimation::Center:
+		case BlockAnimation::HalfFloor:
 			break;
 		}
 
+		if (isStageRotating_) {
+			scaleX = 1.0f;
+			isProjectile = false;
+		}
 		block->scale_.x = scaleX;
 		block->scale_.y = 1.0f;
 		block->scale_.z = 1.0f;
 
-		block->translation_.x = -2.0f + (scaleX - 1.0f) * kBlockSize * 0.5f;
+		const float projectileProgress = std::clamp((randomTimer_ - wavePreviewDelay) / projectileTravelTime, 0.0f, 1.0f);
+		block->translation_.x = isProjectile ? -2.0f + 22.0f * projectileProgress : -2.0f + (scaleX - 1.0f) * kBlockSize * 0.5f;
 
 		block->matWorld_ = MakeAffineMatrix(block->scale_, block->rotation_, block->translation_);
 
 		block->TransferMatrix();
 	}
 
-	// 次に盛り上がる場所へ、最大サイズの予測ブロックを配置する。
+	// 次に動く危険範囲を予測ブロックで表示する。
 	// これは描画専用で collisionBlocks には追加しない。
 	predictionCount_ = 0;
-	auto AddPrediction = [&](int line, int index) {
+	auto AddPrediction = [&](int line, int index, int projectileSegment) {
 		if (predictionCount_ >= predictionTransforms_.size()) {
 			return;
 		}
 		WorldTransform& predictionTransform = predictionTransforms_[predictionCount_++];
-		predictionTransform.scale_ = line < 2 ? Vector3{1.0f, 2.0f, 1.0f} : Vector3{2.0f, 1.0f, 1.0f};
+		const bool isProjectile = projectileSegment >= 0;
+		const float predictedScale = blockAnimation_ == BlockAnimation::HalfFloor ? kHalfFloorMaximumScale : 1.0f + kBlockMotionScale;
+		if (isProjectile) {
+			predictionTransform.scale_ = {0.72f, 0.72f, 1.0f};
+		} else {
+			predictionTransform.scale_ = line < 2 ? Vector3{1.0f, predictedScale, 1.0f} : Vector3{predictedScale, 1.0f, 1.0f};
+		}
 		switch (line) {
 		case 0:
-			predictionTransform.translation_ = {2.0f * index, -1.0f, 0.0f};
+			predictionTransform.translation_ = {2.0f * index, isProjectile ? -2.0f + 2.0f * projectileSegment : -2.0f + (predictedScale - 1.0f) * kBlockSize * 0.5f, 0.0f};
 			break;
 		case 1:
-			predictionTransform.translation_ = {2.0f * index, 19.0f, 0.0f};
+			predictionTransform.translation_ = {2.0f * index, isProjectile ? 20.0f - 2.0f * projectileSegment : 18.0f, 0.0f};
 			break;
 		case 2:
-			predictionTransform.translation_ = {19.0f, 2.0f * index, 0.0f};
+			predictionTransform.translation_ = {isProjectile ? 20.0f - 2.0f * projectileSegment : 18.0f, 2.0f * index, 0.0f};
 			break;
 		case 3:
-			predictionTransform.translation_ = {-1.0f, 2.0f * index, 0.0f};
+			predictionTransform.translation_ = {isProjectile ? -2.0f + 2.0f * projectileSegment : 0.0f, 2.0f * index, 0.0f};
 			break;
 		}
 		predictionTransform.rotation_.z = stageRotation_;
@@ -754,28 +1245,38 @@ void GameScene::Update() {
 	};
 	if (blockAnimation_ == BlockAnimation::Wave && waveLine_ >= 0 && waveLine_ < 4) {
 		const float waveLength = 0.35f;
-		for (int index = 0; index < 10; ++index) {
+		for (int index = 0; index < static_cast<int>(kBlocksPerLine); ++index) {
 			const float wavePosition = isWaveReverse_ ? 9.0f - index : static_cast<float>(index);
 			const float previewStart = wavePosition * waveLength;
 			const float blockMoveStart = wavePreviewDelay + previewStart;
 			if (waveTimer_ >= previewStart && waveTimer_ < blockMoveStart) {
-				AddPrediction(waveLine_, index);
+				AddPrediction(waveLine_, index, -1);
 			}
 		}
 	} else if (blockAnimation_ == BlockAnimation::OddEven && oddEvenLine_ >= 0 && oddEvenLine_ < 4) {
 		if (oddEvenTimer_ < wavePreviewDelay) {
-			for (int index = 0; index < 10; index += 2) {
-				AddPrediction(oddEvenLine_, index);
+			for (int index = 2; index + 1 < static_cast<int>(kBlocksPerLine); index += 2) {
+				AddPrediction(oddEvenLine_, index, -1);
 			}
 		} else if (oddEvenTimer_ >= wavePreviewDelay + 1.0f && oddEvenTimer_ < 2.0f * wavePreviewDelay + 1.0f) {
-			for (int index = 1; index < 10; index += 2) {
-				AddPrediction(oddEvenLine_, index);
+			for (int index = 1; index + 1 < static_cast<int>(kBlocksPerLine); index += 2) {
+				AddPrediction(oddEvenLine_, index, -1);
 			}
 		}
 	} else if (blockAnimation_ == BlockAnimation::Random && randomTimer_ < wavePreviewDelay) {
-		for (int line = 0; line < static_cast<int>(randomIndices_.size()); ++line) {
-			AddPrediction(line, randomIndices_[line]);
+		for (int line = 0; line < 4; ++line) {
+			for (int segment = 0; segment <= static_cast<int>(kBlocksPerLine) + 1; ++segment) {
+				AddPrediction(line, randomIndices_[line], segment);
+			}
 		}
+	} else if (blockAnimation_ == BlockAnimation::HalfFloor && halfFloorTimer_ < wavePreviewDelay) {
+		const int firstIndex = isHalfFloorLeft_ ? 0 : 5;
+		for (int index = firstIndex; index < firstIndex + 5; ++index) {
+			AddPrediction(0, index, -1);
+		}
+	}
+	if (isStageRotating_) {
+		predictionCount_ = 0;
 	}
 
 	// ステージ座標でプレイヤーと全ブロックのAABBを判定し、重なりを解消する。
@@ -794,8 +1295,8 @@ void GameScene::Update() {
 	collisionBlocks.insert(collisionBlocks.end(), blockLine1_.begin(), blockLine1_.end());
 	collisionBlocks.insert(collisionBlocks.end(), blockLine2_.begin(), blockLine2_.end());
 	collisionBlocks.insert(collisionBlocks.end(), blockLine3_.begin(), blockLine3_.end());
-	collisionBlocks.insert(collisionBlocks.end(), floatingBlocks_.begin(), floatingBlocks_.end());
 	// 角で複数ブロックが重なった場合も解消できるよう、全ブロックを数回走査する。
+	if (!isStageRotating_) {
 	for (int pass = 0; pass < 3; ++pass) {
 		for (WorldTransform* block : collisionBlocks) {
 			if (!block) {
@@ -812,18 +1313,7 @@ void GameScene::Update() {
 			}
 			const bool isMovingHazard = block->scale_.x > 1.001f || block->scale_.y > 1.001f;
 			if (isMovingHazard && playerDamageTimer_ <= 0.0f) {
-				deathTimer_ = 0.0f;
-				playerStageVelocity_ = {};
-				for (size_t i = 0; i < burstParticles_.size(); ++i) {
-					BurstParticle& particle = burstParticles_[i];
-					const float angle = 6.2831853f * static_cast<float>(i) / static_cast<float>(burstParticles_.size());
-					const float speed = 0.16f + 0.025f * static_cast<float>(i % 5);
-					particle.transform.Initialize();
-					particle.transform.translation_ = worldTransform_.translation_;
-					particle.transform.scale_ = {0.42f, 0.42f, 0.42f};
-					particle.velocity = {cosf(angle) * speed, sinf(angle) * speed, 0.0f};
-					particle.life = 0.75f + 0.25f * static_cast<float>(i % 4) / 3.0f;
-				}
+				StartPlayerDeath();
 				return;
 			}
 
@@ -849,6 +1339,15 @@ void GameScene::Update() {
 			}
 		}
 	}
+	}
+	// 追従ブロックとの接触も攻撃判定にする。
+	if (isFollowHazardActive_ && !isGameOver_ && deathTimer_ < 0.0f) {
+		const float overlapX = worldTransform_.scale_.x + followHazardTransform_.scale_.x - fabsf(playerStagePosition_.x - followHazardStagePosition_.x);
+		const float overlapY = worldTransform_.scale_.y + followHazardTransform_.scale_.y - fabsf(playerStagePosition_.y - followHazardStagePosition_.y);
+		if (overlapX > 0.0f && overlapY > 0.0f) {
+			StartPlayerDeath();
+		}
+	}
 	if (isPlayerGrounded_) {
 		playerJumpCount_ = 0;
 	}
@@ -863,6 +1362,38 @@ void GameScene::Update() {
 	};
 	worldTransform_.matWorld_ = MakeAffineMatrix(worldTransform_.scale_, worldTransform_.rotation_, worldTransform_.translation_);
 	worldTransform_.TransferMatrix();
+	if (didPlayerJumpThisFrame) {
+		SpawnDustPuff(worldTransform_.translation_, 10, 1.0f);
+	} else if (!wasPlayerGrounded && isPlayerGrounded_) {
+		SpawnDustPuff(worldTransform_.translation_, 14, 1.3f);
+	}
+	if (isPlayerGrounded_ && moveDirection != 0.0f) {
+		dustEmissionTimer_ += 1.0f / 60.0f;
+		if (dustEmissionTimer_ >= 0.075f) {
+			dustEmissionTimer_ = 0.0f;
+			for (DustParticle& particle : dustParticles_) {
+				if (particle.life > 0.0f) continue;
+				particle.transform.Initialize();
+				particle.transform.translation_ = {
+					worldTransform_.translation_.x - playerFacingDirection_ * 0.62f,
+					worldTransform_.translation_.y - 0.18f,
+					worldTransform_.translation_.z - 0.2f,
+				};
+				const float sideDrift = (static_cast<float>(rand() % 101) / 100.0f - 0.5f) * 0.025f;
+				particle.velocity = {-playerFacingDirection_ * (0.012f + static_cast<float>(rand() % 10) * 0.001f) + sideDrift,
+					0.018f + static_cast<float>(rand() % 10) * 0.002f, 0.0f};
+				particle.maxLife = 0.38f + static_cast<float>(rand() % 20) * 0.01f;
+				particle.life = particle.maxLife;
+				const float size = 0.06f + static_cast<float>(rand() % 6) * 0.01f;
+				particle.transform.scale_ = {size, size, size};
+				particle.transform.matWorld_ = MakeAffineMatrix(particle.transform.scale_, particle.transform.rotation_, particle.transform.translation_);
+				particle.transform.TransferMatrix();
+				break;
+			}
+		}
+	} else {
+		dustEmissionTimer_ = 0.0f;
+	}
 	}
 
 	// 各辺のブロックをステージ中心のまわりに回転させる。
@@ -898,9 +1429,9 @@ void GameScene::Update() {
 	for (WorldTransform* block : blockLine3_) {
 		ApplyStageRotation(block);
 	}
-	for (WorldTransform* block : floatingBlocks_) {
-		ApplyStageRotation(block);
-	}
+	// 判定に使う追従座標を描画用トランスフォームにも反映してから回転させる。
+	followHazardTransform_.translation_ = followHazardStagePosition_;
+	ApplyStageRotation(&followHazardTransform_);
 	for (size_t i = 0; i < predictionCount_; ++i) {
 		WorldTransform& predictionTransform = predictionTransforms_[i];
 		const float predictionOffsetX = predictionTransform.translation_.x - stageCenterX;
@@ -918,36 +1449,27 @@ void GameScene::Update() {
 	// アニメーション変更
 	// ============================================================
 
-	if (!isGameOver_ && Input::GetInstance()->TriggerKey(DIK_1)) {
-		blockAnimation_ = BlockAnimation::Wave;
-
+	if (!isGameOver_ && !isStageRotating_ && isBlockBehaviorFinished) {
+		static constexpr std::array<std::array<BlockAnimation, 3>, 3> gimmickSequences = {{
+			{{BlockAnimation::Wave, BlockAnimation::OddEven, BlockAnimation::Random}},
+			{{BlockAnimation::Wave, BlockAnimation::HalfFloor, BlockAnimation::Random}},
+			{{BlockAnimation::Wave, BlockAnimation::OddEven, BlockAnimation::Wave}},
+		}};
+		static constexpr std::array<int, 3> gimmickSequenceLengths = {3, 3, 2};
+		const int sequenceLength = gimmickSequenceLengths[gimmickSchedulePhase_];
+		gimmickScheduleStep_ = (gimmickScheduleStep_ + 1) % sequenceLength;
+		blockAnimation_ = gimmickSequences[gimmickSchedulePhase_][gimmickScheduleStep_];
 		waveTimer_ = 0.0f;
-		waveLine_ = rand() % 4;
+		waveLine_ = GetPlayerSide(playerStagePosition_);
 		isWaveReverse_ = (rand() % 2) != 0;
-	}
-
-	if (!isGameOver_ && Input::GetInstance()->TriggerKey(DIK_2)) {
-		blockAnimation_ = BlockAnimation::OddEven;
-
 		oddEvenTimer_ = 0.0f;
-		oddEvenLine_ = rand() % 4;
-	}
-
-	if (!isGameOver_ && Input::GetInstance()->TriggerKey(DIK_3)) {
-		blockAnimation_ = BlockAnimation::Random;
-
+		oddEvenLine_ = GetPlayerSide(playerStagePosition_);
 		randomTimer_ = 0.0f;
-		for (int& index : randomIndices_) {
-			index = rand() % 10;
+		randomIndices_ = GenerateProjectileIndices();
+		halfFloorTimer_ = 0.0f;
+		if (blockAnimation_ == BlockAnimation::HalfFloor) {
+			isHalfFloorLeft_ = (rand() % 2) == 0;
 		}
-	}
-
-	if (!isGameOver_ && Input::GetInstance()->TriggerKey(DIK_4)) {
-		blockAnimation_ = BlockAnimation::Center;
-
-		waveTimer_ = 0.0f;
-		oddEvenTimer_ = 0.0f;
-		randomTimer_ = 0.0f;
 	}
 }
 
@@ -977,8 +1499,19 @@ void GameScene::Draw() {
 	if (modelBlock_ && isPlayerVisible) {
 		modelBlock_->Draw(worldTransform_, camera_);
 	}
+	if (isFollowHazardActive_ && modelBlock_) {
+		modelBlock_->Draw(followHazardTransform_, camera_, &hazardBlockColor_);
+	}
 	for (const BurstParticle& particle : burstParticles_) {
 		if (particle.life > 0.0f && modelBlock_) modelBlock_->Draw(particle.transform, camera_, &hazardBlockColor_);
+	}
+	if (modelDust_) {
+		for (const DustParticle& particle : dustParticles_) {
+			if (particle.life <= 0.0f) continue;
+			const float alpha = 0.72f * std::clamp(particle.life / particle.maxLife, 0.0f, 1.0f);
+			dustParticleColor_.SetColor({0.78f, 0.64f, 0.43f, alpha});
+			modelDust_->Draw(particle.transform, camera_, &dustParticleColor_);
+		}
 	}
 
 	// ブロックA描画
@@ -992,35 +1525,204 @@ void GameScene::Draw() {
 		}
 	}
 
-	// 追加ブロック列と空中ブロックを描画
+	// 追加ブロック列を描画
 	DrawBlocks(blockLine1_, DrawBlock);
 	DrawBlocks(blockLine2_, DrawBlock);
 	DrawBlocks(blockLine3_, DrawBlock);
-	DrawBlocks(floatingBlocks_, DrawBlock);
 	if (modelPrediction_) {
 		for (size_t i = 0; i < predictionCount_; ++i) {
 			modelPrediction_->Draw(predictionTransforms_[i], camera_);
 		}
 	}
 	Model::PostDraw();
+	// HUDのパネルと枠をスプライトで描き、タイム数字には暗色の縁取りを重ねる。
+	auto drawRect = [](Sprite* sprite, float x, float y, float width, float height, const Vector4& color) {
+		if (!sprite) return;
+		sprite->SetPosition({x, y});
+		sprite->SetSize({width, height});
+		sprite->SetColor(color);
+		sprite->Draw();
+	};
+	auto drawLabel = [](Sprite* sprite, float x, float y, const Vector2& size, const Vector4& color, bool useShadow = true) {
+		if (!sprite) return;
+		sprite->SetSize(size);
+		if (useShadow) {
+			sprite->SetPosition({x + 2.0f, y + 2.0f});
+			sprite->SetColor({0.02f, 0.012f, 0.006f, 0.82f});
+			sprite->Draw();
+		}
+		sprite->SetPosition({x, y});
+		sprite->SetColor(color);
+		sprite->Draw();
+	};
+	Sprite::PreDraw(dxCommon->GetCommandList());
+	const Vector4 panelColor = {0.035f, 0.025f, 0.018f, 0.94f};
+	const Vector4 frameColor = {1.0f, 0.53f, 0.13f, 1.0f};
+	const Vector4 textColor = {1.0f, 0.92f, 0.78f, 1.0f};
+	const Vector4 accentColor = {1.0f, 0.58f, 0.19f, 1.0f};
+	constexpr float timerFrameCenterX = 640.0f;
+	constexpr float timerFrameY = 6.0f;
+	constexpr float timerFrameWidth = 176.0f;
+	constexpr float timerFrameHeight = 100.0f;
+	constexpr float timerFrameThickness = 3.0f;
+	const float timerFrameLeft = timerFrameCenterX - timerFrameWidth * 0.5f;
+	const Vector2 timeLabelSize = uiTextSprites_[1] ? uiTextSprites_[1]->GetSize() : Vector2{0.0f, 0.0f};
+	float timerDigitHeight = 0.0f;
+	for (Sprite* digit : timerDigitSprites_) {
+		if (digit) timerDigitHeight = (std::max)(timerDigitHeight, digit->GetSize().y);
+	}
+	constexpr float timerLabelDigitGap = 6.0f;
+	const float timerContentHeight = timeLabelSize.y + timerLabelDigitGap + timerDigitHeight;
+	const float timerContentTop = timerFrameY + (timerFrameHeight - timerContentHeight) * 0.5f;
+	const float timerDigitsY = timerContentTop + timeLabelSize.y + timerLabelDigitGap;
+	if (!isStartCountdownActive_ && !isGameOver_) {
+		drawRect(timerFrameSprites_[0], timerFrameLeft, timerFrameY, timerFrameWidth, timerFrameHeight, panelColor);
+		drawRect(timerFrameSprites_[1], timerFrameLeft, timerFrameY, timerFrameWidth, timerFrameThickness, frameColor);
+		drawRect(timerFrameSprites_[2], timerFrameLeft, timerFrameY + timerFrameHeight - timerFrameThickness, timerFrameWidth, timerFrameThickness, frameColor);
+		drawRect(timerFrameSprites_[3], timerFrameLeft, timerFrameY, timerFrameThickness, timerFrameHeight, frameColor);
+		drawRect(timerFrameSprites_[4], timerFrameLeft + timerFrameWidth - timerFrameThickness, timerFrameY, timerFrameThickness, timerFrameHeight, frameColor);
+	}
+	if (!isStartCountdownActive_ && !isGameOver_) {
+		const int seconds = static_cast<int>(ceilf(gameTimer_));
+		const int digits[] = {seconds / 10, seconds % 10};
+		constexpr float digitGap = 8.0f;
+		float digitGroupWidth = 0.0f;
+		for (size_t i = 0; i < timerDigitSprites_.size(); ++i) {
+			if (timerDigitSprites_[i]) {
+				digitGroupWidth += timerDigitSprites_[i]->GetSize().x;
+				if (i + 1 < timerDigitSprites_.size()) digitGroupWidth += digitGap;
+			}
+		}
+		// 数字画像の文字は各128pxセルの左寄りに収まるため、表示字形を箱の中央へ補正する。
+		constexpr float digitAtlasCenterCorrection = 11.0f;
+		float digitX = timerFrameCenterX + digitAtlasCenterCorrection - digitGroupWidth * 0.5f;
+		for (size_t i = 0; i < timerDigitSprites_.size(); ++i) {
+			Sprite* digit = timerDigitSprites_[i];
+			if (!digit) continue;
+			digit->SetTextureRect({static_cast<float>(digits[i]) * 128.0f, 0.0f}, {128.0f, 160.0f});
+			const Vector2 digitSize = digit->GetSize();
+			const Vector2 position = {digitX, timerDigitsY};
+			digit->SetColor({0.035f, 0.045f, 0.075f, 1.0f});
+			for (const Vector2 offset : {Vector2{-2.0f, 0.0f}, Vector2{2.0f, 0.0f}, Vector2{0.0f, -2.0f}, Vector2{0.0f, 2.0f}, Vector2{-1.5f, -1.5f}, Vector2{1.5f, -1.5f}, Vector2{-1.5f, 1.5f}, Vector2{1.5f, 1.5f}}) {
+				digit->SetPosition({position.x + offset.x, position.y + offset.y});
+				digit->Draw();
+			}
+			digit->SetColor({1.0f, 1.0f, 1.0f, 1.0f});
+			digit->SetPosition(position);
+			digit->Draw();
+			digitX += digitSize.x + digitGap;
+		}
+	}
+	if (!isStartCountdownActive_ && !isGameOver_) {
+		Sprite* timeLabel = uiTextSprites_[1];
+		if (timeLabel) {
+			drawLabel(timeLabel, timerFrameCenterX - timeLabelSize.x * 0.5f, timerContentTop, timeLabelSize, accentColor);
+		}
+	}
+	if (!isStartCountdownActive_ && !isGameOver_ && !isGameClear_) {
+		constexpr float menuHintX = 36.0f;
+		constexpr float menuHintY = 28.0f;
+		constexpr float menuHintWidth = 158.0f;
+		constexpr float menuHintHeight = 46.0f;
+		constexpr float menuHintFrameThickness = 3.0f;
+		drawRect(menuHintSprites_[0], menuHintX, menuHintY, menuHintWidth, menuHintHeight, panelColor);
+		drawRect(menuHintSprites_[1], menuHintX, menuHintY, menuHintWidth, menuHintFrameThickness, frameColor);
+		drawRect(menuHintSprites_[2], menuHintX, menuHintY + menuHintHeight - menuHintFrameThickness, menuHintWidth, menuHintFrameThickness, frameColor);
+		drawRect(menuHintSprites_[3], menuHintX, menuHintY, menuHintFrameThickness, menuHintHeight, frameColor);
+		drawRect(menuHintSprites_[4], menuHintX + menuHintWidth - menuHintFrameThickness, menuHintY, menuHintFrameThickness, menuHintHeight, frameColor);
+		drawLabel(uiTextSprites_[0], 42.0f, 34.0f, {146.0f, 34.0f}, textColor);
+	}
+	if (isPaused_) {
+		if (gameOverDimSprite_) {
+			gameOverDimSprite_->SetColor({0.015f, 0.008f, 0.003f, 0.72f});
+			gameOverDimSprite_->Draw();
+		}
+		const Vector4 pausePanel = {0.035f, 0.025f, 0.018f, 0.99f};
+		drawRect(pauseMenuSprites_[0], 430.0f, 190.0f, 420.0f, 340.0f, pausePanel);
+		drawRect(pauseMenuSprites_[1], 430.0f, 190.0f, 420.0f, 4.0f, frameColor);
+		drawRect(pauseMenuSprites_[2], 430.0f, 526.0f, 420.0f, 4.0f, frameColor);
+		drawRect(pauseMenuSprites_[3], 430.0f, 190.0f, 4.0f, 340.0f, frameColor);
+		drawRect(pauseMenuSprites_[4], 846.0f, 190.0f, 4.0f, 340.0f, frameColor);
+		drawRect(pauseMenuSprites_[5], 490.0f, 310.0f + pauseMenuSelection_ * 60.0f, 300.0f, 48.0f, {0.75f, 0.31f, 0.065f, 1.0f});
+		Sprite* pauseTitleLabel = uiTextSprites_[2];
+		if (pauseTitleLabel) {
+			const Vector2 labelSize = pauseTitleLabel->GetSize();
+			const float pausePanelCenterX = 430.0f + 420.0f * 0.5f;
+			drawLabel(pauseTitleLabel, pausePanelCenterX - labelSize.x * 0.5f, 224.0f, labelSize, textColor);
+		}
+		const float rowTextX = 530.0f;
+		const float rowTextY[] = {318.0f, 378.0f, 438.0f};
+		const Vector2 rowTextSizes[] = {{120.0f, 32.0f}, {100.0f, 32.0f}, {100.0f, 32.0f}};
+		for (int item = 0; item < 3; ++item) {
+			const Vector4 rowTextColor = item == pauseMenuSelection_ ? Vector4{1.0f, 1.0f, 1.0f, 1.0f} : textColor;
+			drawLabel(uiTextSprites_[3 + item], rowTextX, rowTextY[item], rowTextSizes[item], rowTextColor);
+		}
+		drawLabel(uiTextSprites_[6], 460.0f, 488.0f, {360.0f, 28.0f}, accentColor);
+	}
+	Sprite::PostDraw();
+	if (isGameClear_) {
+		Sprite::PreDraw(dxCommon->GetCommandList());
+		if (gameOverDimSprite_) {
+			gameOverDimSprite_->SetColor({0.0f, 0.0f, 0.0f, 0.42f});
+			gameOverDimSprite_->Draw();
+		}
+		for (ConfettiPiece& piece : clearConfetti_) {
+			if (piece.sprite && piece.life > 0.0f) {
+				piece.sprite->SetPosition({piece.x, piece.y});
+				piece.sprite->SetRotation(piece.rotation);
+				piece.sprite->SetColor({piece.color.x, piece.color.y, piece.color.z, piece.color.w * (std::min)(piece.life, 1.0f)});
+				piece.sprite->Draw();
+			}
+		}
+		for (ConfettiPiece& piece : clearRainConfetti_) {
+			if (piece.sprite && piece.life >= 0.0f) {
+				piece.sprite->SetPosition({piece.x, piece.y});
+				piece.sprite->SetRotation(piece.rotation);
+				piece.sprite->Draw();
+			}
+		}
+		if (gameClearSprite_) {
+			const float clearBob = 8.0f * std::sin(gameClearTimer_ * 2.0943951f);
+			gameClearSprite_->SetPosition({349.5f, 266.5f + clearBob});
+			gameClearSprite_->Draw();
+		}
+		Sprite::PostDraw();
+		return;
+	}
 	if (isGameOver_) {
 		Sprite::PreDraw(dxCommon->GetCommandList());
-		// 黒い半透明スプライトを文字と同時にフェードインし、ステージが見える暗さにする。
+		// 背景を暗くし、元のフレーム付きゲームオーバー画像を上部へ表示する。
 		const float dimAlpha = std::clamp((gameOverTimer_ - 0.45f) / 1.4f, 0.0f, 1.0f) * 0.42f;
+		const float textAlpha = std::clamp((gameOverTimer_ - 0.45f) / 1.4f, 0.0f, 1.0f);
 		if (gameOverDimSprite_) {
 			gameOverDimSprite_->SetColor({0.0f, 0.0f, 0.0f, dimAlpha});
 			gameOverDimSprite_->Draw();
 		}
-		const float textAlpha = std::clamp((gameOverTimer_ - 0.45f) / 1.4f, 0.0f, 1.0f);
 		if (gameOverSprite_) {
 			// 表示後の待機中だけ、中央位置を保ったまま上下にゆっくり揺らす。
 			const float idleTime = gameOverTimer_ > 1.85f ? gameOverTimer_ - 1.85f : 0.0f;
 			const float verticalOffset = 8.0f * std::sin(idleTime * 2.0943951f);
-			gameOverSprite_->SetSize({581.0f, 187.0f});
-			gameOverSprite_->SetPosition({349.5f, 266.5f + verticalOffset});
-			gameOverSprite_->SetColor({1.0f, 1.0f, 1.0f, textAlpha});
+			const Vector2 titleSize = gameOverSprite_->GetSize();
+			gameOverSprite_->SetPosition({(1280.0f - titleSize.x) * 0.5f, 140.0f + verticalOffset});
+			gameOverSprite_->SetColor({1.0f, 0.92f, 0.78f, textAlpha});
 			gameOverSprite_->Draw();
 		}
+		auto drawBlinkingPrompt = [](Sprite* sprite, float x, float y, float alpha) {
+			if (!sprite) return;
+			sprite->SetPosition({x + 2.0f, y + 2.0f});
+			sprite->SetColor({0.06f, 0.025f, 0.008f, alpha * 0.85f});
+			sprite->Draw();
+			sprite->SetPosition({x, y});
+			sprite->SetColor({1.0f, 0.58f, 0.19f, alpha});
+			sprite->Draw();
+		};
+		const float promptGap = 40.0f;
+		const float retryWidth = gameOverRetrySprite_ ? gameOverRetrySprite_->GetSize().x : 0.0f;
+		const float titleWidth = gameOverTitleOptionSprite_ ? gameOverTitleOptionSprite_->GetSize().x : 0.0f;
+		const float promptStartX = 640.0f - (retryWidth + promptGap + titleWidth) * 0.5f;
+		const float promptBlink = 0.22f + 0.78f * (0.5f + 0.5f * std::sin(gameOverTimer_ * 5.2f));
+		drawBlinkingPrompt(gameOverRetrySprite_, promptStartX, 425.0f, textAlpha * promptBlink);
+		drawBlinkingPrompt(gameOverTitleOptionSprite_, promptStartX + retryWidth + promptGap, 425.0f, textAlpha * promptBlink);
 		Sprite::PostDraw();
 		return;
 	}

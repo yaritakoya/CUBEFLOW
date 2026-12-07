@@ -139,7 +139,13 @@ int WINAPI WinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPSTR, _In_ int) {
 				}
 			} else if (isGameSceneActive) {
 				gameScene.Update();
-				if (gameScene.IsReturnToTitleRequested()) {
+				if (gameScene.IsRetryRequested()) {
+					isTransitioning = true;
+					isTransitioningOut = false;
+					isTransitioningToGame = true;
+					transitionTimer = 0.0f;
+					ResetTransitionTilesForFill();
+				} else if (gameScene.IsReturnToTitleRequested()) {
 					isTransitioning = true;
 					isTransitioningOut = false;
 					isTransitioningToGame = false;
