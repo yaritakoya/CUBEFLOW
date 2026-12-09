@@ -7,6 +7,9 @@
 namespace {
 constexpr uint32_t kBlocksPerLine = 10;
 constexpr float kBlockSpacing = 2.0f;
+constexpr float kLowGravityDuration = 1.5f;
+constexpr float kLowGravityCooldownDuration = 4.0f;
+constexpr float kInvincibilityBlinkDuration = 0.5f;
 
 std::array<int, 4> GenerateProjectileIndices() {
 	std::array<int, 4> indices{};
@@ -82,6 +85,8 @@ void GameScene::Release() {
 	modelPrediction_ = nullptr;
 	delete modelDust_;
 	modelDust_ = nullptr;
+	itemBlockTransform_.Initialize();
+	isItemBlockActive_ = false;
 	delete debugCamera_;
 	debugCamera_ = nullptr;
 	for (Sprite* sprite : startCountdownSprites_) {
@@ -116,10 +121,16 @@ void GameScene::Release() {
 	pauseMenuSprites_.fill(nullptr);
 	for (Sprite* sprite : uiTextSprites_) delete sprite;
 	uiTextSprites_.fill(nullptr);
+	delete gameControlsSprite_;
+	gameControlsSprite_ = nullptr;
 	for (Sprite* sprite : timerDigitSprites_) {
 		delete sprite;
 	}
 	timerDigitSprites_.fill(nullptr);
+	delete timerBarBackgroundSprite_;
+	timerBarBackgroundSprite_ = nullptr;
+	delete timerBarSprite_;
+	timerBarSprite_ = nullptr;
 
 	for (std::vector<WorldTransform*>& worldTransformBlockLine : worldTransformBlocks_) {
 		for (WorldTransform* worldTransformBlock : worldTransformBlockLine) {
@@ -217,14 +228,24 @@ void GameScene::Initialize() {
 	stageRotation_ = 0.0f;
 	targetStageRotation_ = 0.0f;
 	playerGravityStageRotation_ = 0.0f;
-	stageRotationTimer_ = 0.0f;
 	isStageRotating_ = false;
+	itemSpawnTimer_ = 2.0f;
+	invincibilityTimer_ = 0.0f;
+	lowGravityTimer_ = 0.0f;
+	lowGravityCooldownTimer_ = 0.0f;
+	isItemBlockActive_ = false;
 	isPlayerGrounded_ = false;
 	isDebugCameraActive_ = false;
 	modelBlock_ = Model::Create();
 	modelPrediction_ = Model::Create();
 	hazardBlockColor_.Initialize();
 	hazardBlockColor_.SetColor({1.0f, 0.0f, 0.0f, 1.0f});
+	itemBlockColor_.Initialize();
+	itemBlockColor_.SetColor({1.0f, 0.78f, 0.12f, 1.0f});
+	playerInvincibleColor_.Initialize();
+	playerInvincibleColor_.SetColor({1.0f, 0.78f, 0.12f, 1.0f});
+	playerLowGravityColor_.Initialize();
+	playerLowGravityColor_.SetColor({0.12f, 0.32f, 1.0f, 1.0f});
 	playerDamageTimer_ = 0.0f;
 	deathTimer_ = -1.0f;
 	isGameOver_ = false;
@@ -333,6 +354,8 @@ void GameScene::Initialize() {
 		uiTextSprites_[i] = Sprite::Create(TextureManager::Load(uiTextTextures[i]), {0.0f, 0.0f});
 		if (uiTextSprites_[i]) uiTextSprites_[i]->SetSize(uiTextSizes[i]);
 	}
+	gameControlsSprite_ = Sprite::Create(TextureManager::Load("uiGameControls.png"), {0.0f, 0.0f});
+	if (gameControlsSprite_) gameControlsSprite_->SetSize({440.0f, 155.0f});
 	const uint32_t digitTexture = TextureManager::Load("timerDigits.png");
 	for (size_t i = 0; i < timerDigitSprites_.size(); ++i) {
 		timerDigitSprites_[i] = Sprite::Create(digitTexture, {590.0f + static_cast<float>(i) * 48.0f, 34.0f});
@@ -340,6 +363,8 @@ void GameScene::Initialize() {
 			timerDigitSprites_[i]->SetSize({44.0f, 52.0f});
 		}
 	}
+	timerBarBackgroundSprite_ = Sprite::Create(uiPixelTexture, {0.0f, 0.0f});
+	timerBarSprite_ = Sprite::Create(uiPixelTexture, {0.0f, 0.0f});
 
 	// プレイヤーもブロックと同じ3Dモデルで描画する。
 	worldTransform_.Initialize();
@@ -348,6 +373,12 @@ void GameScene::Initialize() {
 	worldTransform_.scale_ = {0.55f, 0.55f, 0.55f};
 	worldTransform_.matWorld_ = MakeAffineMatrix(worldTransform_.scale_, worldTransform_.rotation_, worldTransform_.translation_);
 	worldTransform_.TransferMatrix();
+	itemBlockTransform_.Initialize();
+	itemBlockTransform_.scale_ = worldTransform_.scale_;
+	itemBlockStagePosition_ = {13.0f, 9.0f, 0.0f};
+	itemBlockTransform_.translation_ = itemBlockStagePosition_;
+	itemBlockTransform_.matWorld_ = MakeAffineMatrix(itemBlockTransform_.scale_, itemBlockTransform_.rotation_, itemBlockTransform_.translation_);
+	itemBlockTransform_.TransferMatrix();
 	followHazardStagePosition_ = {9.0f, 16.0f, 0.0f};
 	isFollowHazardActive_ = false;
 	followHazardTransform_.Initialize();
@@ -482,7 +513,7 @@ void GameScene::Update() {
 			const Vector2& mouse = input->GetMousePosition();
 			if (mouse.x >= 490.0f && mouse.x <= 790.0f) {
 				for (int item = 0; item < 3; ++item) {
-					const float top = 310.0f + item * 60.0f;
+					const float top = 350.0f + item * 60.0f;
 					if (mouse.y >= top && mouse.y <= top + 48.0f) {
 						pauseMenuSelection_ = item;
 						activateSelection = true;
@@ -689,37 +720,36 @@ void GameScene::Update() {
 			return;
 		}
 	}
-	playerDamageTimer_ = playerDamageTimer_ > 1.0f / 60.0f ? playerDamageTimer_ - 1.0f / 60.0f : 0.0f;
+	constexpr float deltaTime = 1.0f / 60.0f;
+	playerDamageTimer_ = playerDamageTimer_ > deltaTime ? playerDamageTimer_ - deltaTime : 0.0f;
+	invincibilityTimer_ = invincibilityTimer_ > deltaTime ? invincibilityTimer_ - deltaTime : 0.0f;
+	if (lowGravityTimer_ > 0.0f) {
+		lowGravityTimer_ = lowGravityTimer_ > deltaTime ? lowGravityTimer_ - deltaTime : 0.0f;
+		if (lowGravityTimer_ <= 0.0f) {
+			lowGravityCooldownTimer_ = kLowGravityCooldownDuration;
+		}
+	} else {
+		lowGravityCooldownTimer_ = lowGravityCooldownTimer_ > deltaTime ? lowGravityCooldownTimer_ - deltaTime : 0.0f;
+	}
 
 	// アニメーションタイマーは1フレームごとに0.03進むため、60fps換算の0.8秒分を待つ。
 	constexpr float wavePreviewDelay = 1.44f;
 	constexpr float projectileTravelTime = 2.0f;
 	animationTimer_ += 0.03f;
-	if (!isStageRotating_ && !isGameOver_) {
-		stageRotationTimer_ += 1.0f / 60.0f;
-		if (stageRotationTimer_ >= 10.0f) {
-			stageRotationTimer_ = 0.0f;
-			isStageRotating_ = true;
-			const float turnDirection = (rand() % 2 == 0) ? 1.0f : -1.0f;
-			targetStageRotation_ += turnDirection * (3.141592f * 0.5f);
-		}
-	}
 	// Eキーで時計回り、Qキーで逆回転する。
 	if (!isGameOver_) {
 		if (Input::GetInstance()->TriggerKey(DIK_E)) {
 			targetStageRotation_ += 3.141592f * 0.5f;
 			isStageRotating_ = true;
-			stageRotationTimer_ = 0.0f;
 		}
 		if (Input::GetInstance()->TriggerKey(DIK_Q)) {
 			targetStageRotation_ -= 3.141592f * 0.5f;
 			isStageRotating_ = true;
-			stageRotationTimer_ = 0.0f;
 		}
 	}
 
 	// 目標角度まで一定速度で回転する。
-	const float rotationStep = 0.03f;
+	const float rotationStep = 0.04f;
 	const float rotationDifference = targetStageRotation_ - stageRotation_;
 	if (fabsf(rotationDifference) <= rotationStep) {
 		stageRotation_ = targetStageRotation_;
@@ -729,7 +759,7 @@ void GameScene::Update() {
 	}
 
 	// ステージ回転後の重力方向。ゲームオーバー中は押し戻し判定を止めるが、値は共通で使う。
-	const float gravity = 0.025f;
+	constexpr float gravity = 0.025f;
 	const float quarterTurn = 3.141592f * 0.5f;
 	// 回転中は到着先の向きを基準にして、回転開始フレームから重力を切り替える。
 	const float gravityReferenceRotation = isStageRotating_ ? targetStageRotation_ : stageRotation_;
@@ -744,8 +774,16 @@ void GameScene::Update() {
 		playerStageVelocity_.y = -previousVelocity.x * sine + previousVelocity.y * cosine;
 		playerGravityStageRotation_ = gravityStageRotation;
 	}
-	const float gravityX = -sinf(gravityStageRotation) * gravity;
-	const float gravityY = -cosf(gravityStageRotation) * gravity;
+	const float gravityDirectionX = -sinf(gravityStageRotation);
+	const float gravityDirectionY = -cosf(gravityStageRotation);
+	const float currentFallSpeed = playerStageVelocity_.x * gravityDirectionX + playerStageVelocity_.y * gravityDirectionY;
+	if (!isGameOver_ && !isGameClear_ && lowGravityTimer_ <= 0.0f && lowGravityCooldownTimer_ <= 0.0f && input->TriggerKey(DIK_R)) {
+		lowGravityTimer_ = kLowGravityDuration;
+	}
+	const bool isFloatFalling = lowGravityTimer_ > 0.0f && !isPlayerGrounded_ && currentFallSpeed > 0.0f;
+	const float gravityScale = isFloatFalling ? 0.12f : 1.0f;
+	const float gravityX = gravityDirectionX * gravity * gravityScale;
+	const float gravityY = gravityDirectionY * gravity * gravityScale;
 	const bool wasPlayerGrounded = isPlayerGrounded_;
 	bool didPlayerJumpThisFrame = false;
 	float moveDirection = 0.0f;
@@ -789,6 +827,14 @@ void GameScene::Update() {
 		if (fabsf(playerJumpSpinAngle_) >= 6.2831853f) {
 			playerJumpSpinAngle_ = 0.0f;
 			isPlayerJumpSpinning_ = false;
+		}
+	}
+	if (isFloatFalling) {
+		constexpr float maxFloatFallSpeed = 0.10f;
+		if (currentFallSpeed > maxFloatFallSpeed) {
+			const float excessFallSpeed = currentFallSpeed - maxFloatFallSpeed;
+			playerStageVelocity_.x -= gravityDirectionX * excessFallSpeed;
+			playerStageVelocity_.y -= gravityDirectionY * excessFallSpeed;
 		}
 	}
 	playerStageVelocity_.x += gravityX;
@@ -837,6 +883,46 @@ void GameScene::Update() {
 	worldTransform_.TransferMatrix();
 	}
 
+	// 一定間隔で、ステージ内のランダムな位置にアイテムブロックを出現させる。
+	if (!isGameOver_ && !isGameClear_ && !isItemBlockActive_) {
+		itemSpawnTimer_ -= deltaTime;
+		if (itemSpawnTimer_ <= 0.0f) {
+			for (int attempt = 0; attempt < 8; ++attempt) {
+				itemBlockStagePosition_ = {
+					1.0f + static_cast<float>(rand() % 1600) / 100.0f,
+					1.0f + static_cast<float>(rand() % 1600) / 100.0f,
+					0.0f,
+				};
+				const float dx = itemBlockStagePosition_.x - playerStagePosition_.x;
+				const float dy = itemBlockStagePosition_.y - playerStagePosition_.y;
+				if (dx * dx + dy * dy >= 4.0f) break;
+			}
+			isItemBlockActive_ = true;
+		}
+	}
+	if (isItemBlockActive_) {
+		itemBlockTransform_.rotation_.y += 0.035f;
+		itemBlockTransform_.rotation_.z += 0.025f;
+		const float itemOffsetX = itemBlockStagePosition_.x - 9.0f;
+		const float itemOffsetY = itemBlockStagePosition_.y - 9.0f;
+		const float itemCosine = cosf(stageRotation_);
+		const float itemSine = sinf(stageRotation_);
+		itemBlockTransform_.translation_ = {
+			9.0f + itemOffsetX * itemCosine - itemOffsetY * itemSine,
+			9.0f + itemOffsetX * itemSine + itemOffsetY * itemCosine,
+			itemBlockStagePosition_.z,
+		};
+		itemBlockTransform_.matWorld_ = MakeAffineMatrix(itemBlockTransform_.scale_, itemBlockTransform_.rotation_, itemBlockTransform_.translation_);
+		itemBlockTransform_.TransferMatrix();
+		const float pickupX = fabsf(playerStagePosition_.x - itemBlockStagePosition_.x);
+		const float pickupY = fabsf(playerStagePosition_.y - itemBlockStagePosition_.y);
+		if (pickupX < worldTransform_.scale_.x + itemBlockTransform_.scale_.x && pickupY < worldTransform_.scale_.y + itemBlockTransform_.scale_.y) {
+			isItemBlockActive_ = false;
+			itemSpawnTimer_ = 5.0f;
+			invincibilityTimer_ = 1.5f;
+		}
+	}
+
 	// 空中の赤いブロックがプレイヤーをゆっくり追いかける。
 	if (isFollowHazardActive_ && !isGameOver_) {
 		const float chaseX = playerStagePosition_.x - followHazardStagePosition_.x;
@@ -855,7 +941,7 @@ void GameScene::Update() {
 	// ============================================================
 
 	bool isBlockBehaviorFinished = false;
-	if (!isStageRotating_ && blockAnimation_ == BlockAnimation::Wave) {
+	if (blockAnimation_ == BlockAnimation::Wave) {
 		// 波の位置を進める
 		waveTimer_ += 0.03f;
 
@@ -879,7 +965,7 @@ void GameScene::Update() {
 	// 2番 OddEven
 	// ============================================================
 
-	if (!isStageRotating_ && blockAnimation_ == BlockAnimation::OddEven) {
+	if (blockAnimation_ == BlockAnimation::OddEven) {
 		oddEvenTimer_ += 0.03f;
 
 		if (oddEvenTimer_ >= 2.0f * (wavePreviewDelay + 1.0f)) {
@@ -894,7 +980,7 @@ void GameScene::Update() {
 	// 3番 Random
 	// ============================================================
 
-	if (!isStageRotating_ && blockAnimation_ == BlockAnimation::Random) {
+	if (blockAnimation_ == BlockAnimation::Random) {
 		randomTimer_ += 0.03f;
 
 		if (randomTimer_ >= wavePreviewDelay + projectileTravelTime) {
@@ -905,7 +991,7 @@ void GameScene::Update() {
 	// ============================================================
 	// 5番 HalfFloor: 地面ブロックの左半分か右半分がせり上がる。
 	// ============================================================
-	if (!isStageRotating_ && blockAnimation_ == BlockAnimation::HalfFloor) {
+	if (blockAnimation_ == BlockAnimation::HalfFloor) {
 		halfFloorTimer_ += 0.03f;
 		if (halfFloorTimer_ >= wavePreviewDelay + 1.0f) {
 			isBlockBehaviorFinished = true;
@@ -984,10 +1070,6 @@ void GameScene::Update() {
 			}
 
 			worldTransformBlock->scale_.x = 1.0f;
-			if (isStageRotating_) {
-				scaleY = 1.0f;
-				isProjectile = false;
-			}
 			worldTransformBlock->scale_.y = scaleY;
 			worldTransformBlock->scale_.z = 1.0f;
 
@@ -1055,10 +1137,6 @@ void GameScene::Update() {
 		}
 
 		block->scale_.x = 1.0f;
-		if (isStageRotating_) {
-			scaleY = 1.0f;
-			isProjectile = false;
-		}
 		block->scale_.y = scaleY;
 		block->scale_.z = 1.0f;
 
@@ -1124,10 +1202,6 @@ void GameScene::Update() {
 			break;
 		}
 
-		if (isStageRotating_) {
-			scaleX = 1.0f;
-			isProjectile = false;
-		}
 		block->scale_.x = scaleX;
 		block->scale_.y = 1.0f;
 		block->scale_.z = 1.0f;
@@ -1194,10 +1268,6 @@ void GameScene::Update() {
 			break;
 		}
 
-		if (isStageRotating_) {
-			scaleX = 1.0f;
-			isProjectile = false;
-		}
 		block->scale_.x = scaleX;
 		block->scale_.y = 1.0f;
 		block->scale_.z = 1.0f;
@@ -1275,9 +1345,6 @@ void GameScene::Update() {
 			AddPrediction(0, index, -1);
 		}
 	}
-	if (isStageRotating_) {
-		predictionCount_ = 0;
-	}
 
 	// ステージ座標でプレイヤーと全ブロックのAABBを判定し、重なりを解消する。
 	// ブロックの伸縮後のscaleを使うため、アニメーション中も当たり判定が一致する。
@@ -1296,7 +1363,6 @@ void GameScene::Update() {
 	collisionBlocks.insert(collisionBlocks.end(), blockLine2_.begin(), blockLine2_.end());
 	collisionBlocks.insert(collisionBlocks.end(), blockLine3_.begin(), blockLine3_.end());
 	// 角で複数ブロックが重なった場合も解消できるよう、全ブロックを数回走査する。
-	if (!isStageRotating_) {
 	for (int pass = 0; pass < 3; ++pass) {
 		for (WorldTransform* block : collisionBlocks) {
 			if (!block) {
@@ -1312,7 +1378,7 @@ void GameScene::Update() {
 				continue;
 			}
 			const bool isMovingHazard = block->scale_.x > 1.001f || block->scale_.y > 1.001f;
-			if (isMovingHazard && playerDamageTimer_ <= 0.0f) {
+			if (isMovingHazard && playerDamageTimer_ <= 0.0f && invincibilityTimer_ <= 0.0f) {
 				StartPlayerDeath();
 				return;
 			}
@@ -1339,9 +1405,8 @@ void GameScene::Update() {
 			}
 		}
 	}
-	}
 	// 追従ブロックとの接触も攻撃判定にする。
-	if (isFollowHazardActive_ && !isGameOver_ && deathTimer_ < 0.0f) {
+	if (isFollowHazardActive_ && !isGameOver_ && deathTimer_ < 0.0f && invincibilityTimer_ <= 0.0f) {
 		const float overlapX = worldTransform_.scale_.x + followHazardTransform_.scale_.x - fabsf(playerStagePosition_.x - followHazardStagePosition_.x);
 		const float overlapY = worldTransform_.scale_.y + followHazardTransform_.scale_.y - fabsf(playerStagePosition_.y - followHazardStagePosition_.y);
 		if (overlapX > 0.0f && overlapY > 0.0f) {
@@ -1495,9 +1560,14 @@ void GameScene::Draw() {
 	};
 
 	// プレイヤー描画
-	const bool isPlayerVisible = deathTimer_ < 0.0f && (playerDamageTimer_ <= 0.0f || static_cast<int>(playerDamageTimer_ * 10.0f) % 2 == 0);
+	const bool isInvincibilityBlinkVisible = invincibilityTimer_ <= 0.0f || invincibilityTimer_ > kInvincibilityBlinkDuration || static_cast<int>(invincibilityTimer_ * 12.0f) % 2 == 0;
+	const bool isPlayerVisible = deathTimer_ < 0.0f && (playerDamageTimer_ <= 0.0f || static_cast<int>(playerDamageTimer_ * 10.0f) % 2 == 0) && isInvincibilityBlinkVisible;
 	if (modelBlock_ && isPlayerVisible) {
-		modelBlock_->Draw(worldTransform_, camera_);
+		const ObjectColor* playerColor = invincibilityTimer_ > 0.0f ? &playerInvincibleColor_ : (lowGravityTimer_ > 0.0f ? &playerLowGravityColor_ : nullptr);
+		modelBlock_->Draw(worldTransform_, camera_, playerColor);
+	}
+	if (isItemBlockActive_ && modelBlock_) {
+		modelBlock_->Draw(itemBlockTransform_, camera_, &itemBlockColor_);
 	}
 	if (isFollowHazardActive_ && modelBlock_) {
 		modelBlock_->Draw(followHazardTransform_, camera_, &hazardBlockColor_);
@@ -1620,6 +1690,24 @@ void GameScene::Draw() {
 		}
 	}
 	if (!isStartCountdownActive_ && !isGameOver_ && !isGameClear_) {
+		constexpr float cooldownX = 36.0f;
+		constexpr float cooldownY = 650.0f;
+		constexpr float cooldownBarWidth = 236.0f;
+		constexpr float cooldownBarHeight = 16.0f;
+		constexpr float cooldownFrameThickness = 2.0f;
+		const float cooldownProgress = lowGravityTimer_ > 0.0f ? 1.0f : std::clamp(1.0f - lowGravityCooldownTimer_ / kLowGravityCooldownDuration, 0.0f, 1.0f);
+		const Vector4 cooldownColor = lowGravityTimer_ > 0.0f ? Vector4{0.12f, 0.32f, 1.0f, 1.0f} : (lowGravityCooldownTimer_ <= 0.0f ? Vector4{0.3f, 0.95f, 0.55f, 1.0f} : Vector4{0.18f, 0.55f, 1.0f, 1.0f});
+		drawRect(timerBarBackgroundSprite_, cooldownX, cooldownY, cooldownBarWidth, cooldownBarHeight, panelColor);
+		drawRect(timerBarSprite_, cooldownX + cooldownFrameThickness, cooldownY + cooldownFrameThickness,
+			(cooldownBarWidth - cooldownFrameThickness * 2.0f) * cooldownProgress,
+			cooldownBarHeight - cooldownFrameThickness * 2.0f, cooldownColor);
+		drawRect(timerFrameSprites_[1], cooldownX, cooldownY, cooldownBarWidth, cooldownFrameThickness, frameColor);
+		drawRect(timerFrameSprites_[2], cooldownX, cooldownY + cooldownBarHeight - cooldownFrameThickness, cooldownBarWidth, cooldownFrameThickness, frameColor);
+		drawRect(timerFrameSprites_[3], cooldownX, cooldownY, cooldownFrameThickness, cooldownBarHeight, frameColor);
+		drawRect(timerFrameSprites_[4], cooldownX + cooldownBarWidth - cooldownFrameThickness, cooldownY, cooldownFrameThickness, cooldownBarHeight, frameColor);
+
+	}
+	if (!isStartCountdownActive_ && !isGameOver_ && !isGameClear_) {
 		constexpr float menuHintX = 36.0f;
 		constexpr float menuHintY = 28.0f;
 		constexpr float menuHintWidth = 158.0f;
@@ -1638,26 +1726,31 @@ void GameScene::Draw() {
 			gameOverDimSprite_->Draw();
 		}
 		const Vector4 pausePanel = {0.035f, 0.025f, 0.018f, 0.99f};
-		drawRect(pauseMenuSprites_[0], 430.0f, 190.0f, 420.0f, 340.0f, pausePanel);
-		drawRect(pauseMenuSprites_[1], 430.0f, 190.0f, 420.0f, 4.0f, frameColor);
-		drawRect(pauseMenuSprites_[2], 430.0f, 526.0f, 420.0f, 4.0f, frameColor);
-		drawRect(pauseMenuSprites_[3], 430.0f, 190.0f, 4.0f, 340.0f, frameColor);
-		drawRect(pauseMenuSprites_[4], 846.0f, 190.0f, 4.0f, 340.0f, frameColor);
-		drawRect(pauseMenuSprites_[5], 490.0f, 310.0f + pauseMenuSelection_ * 60.0f, 300.0f, 48.0f, {0.75f, 0.31f, 0.065f, 1.0f});
+		drawRect(pauseMenuSprites_[0], 340.0f, 60.0f, 600.0f, 600.0f, pausePanel);
+		drawRect(pauseMenuSprites_[1], 340.0f, 60.0f, 600.0f, 4.0f, frameColor);
+		drawRect(pauseMenuSprites_[2], 340.0f, 656.0f, 600.0f, 4.0f, frameColor);
+		drawRect(pauseMenuSprites_[3], 340.0f, 60.0f, 4.0f, 600.0f, frameColor);
+		drawRect(pauseMenuSprites_[4], 936.0f, 60.0f, 4.0f, 600.0f, frameColor);
+		drawRect(pauseMenuSprites_[5], 490.0f, 350.0f + pauseMenuSelection_ * 60.0f, 300.0f, 48.0f, {0.75f, 0.31f, 0.065f, 1.0f});
 		Sprite* pauseTitleLabel = uiTextSprites_[2];
 		if (pauseTitleLabel) {
 			const Vector2 labelSize = pauseTitleLabel->GetSize();
-			const float pausePanelCenterX = 430.0f + 420.0f * 0.5f;
-			drawLabel(pauseTitleLabel, pausePanelCenterX - labelSize.x * 0.5f, 224.0f, labelSize, textColor);
+			const float pausePanelCenterX = 340.0f + 600.0f * 0.5f;
+			drawLabel(pauseTitleLabel, pausePanelCenterX - labelSize.x * 0.5f, 88.0f, labelSize, textColor);
+		}
+		if (gameControlsSprite_) {
+			gameControlsSprite_->SetPosition({420.0f, 165.0f});
+			gameControlsSprite_->SetColor(textColor);
+			gameControlsSprite_->Draw();
 		}
 		const float rowTextX = 530.0f;
-		const float rowTextY[] = {318.0f, 378.0f, 438.0f};
+		const float rowTextY[] = {358.0f, 418.0f, 478.0f};
 		const Vector2 rowTextSizes[] = {{120.0f, 32.0f}, {100.0f, 32.0f}, {100.0f, 32.0f}};
 		for (int item = 0; item < 3; ++item) {
 			const Vector4 rowTextColor = item == pauseMenuSelection_ ? Vector4{1.0f, 1.0f, 1.0f, 1.0f} : textColor;
 			drawLabel(uiTextSprites_[3 + item], rowTextX, rowTextY[item], rowTextSizes[item], rowTextColor);
 		}
-		drawLabel(uiTextSprites_[6], 460.0f, 488.0f, {360.0f, 28.0f}, accentColor);
+		drawLabel(uiTextSprites_[6], 460.0f, 555.0f, {360.0f, 28.0f}, accentColor);
 	}
 	Sprite::PostDraw();
 	if (isGameClear_) {

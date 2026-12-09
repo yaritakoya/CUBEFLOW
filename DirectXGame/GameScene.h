@@ -40,6 +40,16 @@ private:
 	Model* modelDust_ = nullptr;
 	ObjectColor hazardBlockColor_;
 	ObjectColor dustParticleColor_;
+	ObjectColor itemBlockColor_;
+	ObjectColor playerInvincibleColor_;
+	ObjectColor playerLowGravityColor_;
+	WorldTransform itemBlockTransform_;
+	Vector3 itemBlockStagePosition_ = {};
+	bool isItemBlockActive_ = false;
+	float itemSpawnTimer_ = 0.0f;
+	float invincibilityTimer_ = 0.0f;
+	float lowGravityTimer_ = 0.0f;
+	float lowGravityCooldownTimer_ = 0.0f;
 	float playerDamageTimer_ = 0.0f;
 	struct BurstParticle {
 		WorldTransform transform;
@@ -88,6 +98,7 @@ private:
 	std::array<Sprite*, 5> menuHintSprites_{};
 	std::array<Sprite*, 6> pauseMenuSprites_{};
 	std::array<Sprite*, 7> uiTextSprites_{};
+	Sprite* gameControlsSprite_ = nullptr;
 	Sprite* timerBarBackgroundSprite_ = nullptr;
 	Sprite* timerBarSprite_ = nullptr;
 	std::array<WorldTransform, 48> predictionTransforms_{};
@@ -136,7 +147,6 @@ private:
 	float stageRotation_ = 0.0f;
 	float targetStageRotation_ = 0.0f;
 	float playerGravityStageRotation_ = 0.0f;
-	float stageRotationTimer_ = 0.0f;
 	bool isStageRotating_ = false;
 
 	// ランダムアニメーション用のタイマー
