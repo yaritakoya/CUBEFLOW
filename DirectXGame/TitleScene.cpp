@@ -38,6 +38,7 @@ TitleScene::~TitleScene() {
 }
 
 void TitleScene::Initialize() {
+	isStartRequested_ = false;
 	skySphere_ = Model::CreateSphere(64, 128);
 	if (skySphere_) {
 		// 天球は照明の影響を受けないようにし、UV境界での法線差による線を防ぐ。
@@ -85,7 +86,8 @@ void TitleScene::Initialize() {
 	}
 }
 
-bool TitleScene::Update() {
+void TitleScene::Update() {
+	isStartRequested_ = false;
 	animationTimer_ += 0.02f;
 	titleElapsedSeconds_ += 1.0f / 60.0f;
 	const float entranceProgress = std::clamp(titleElapsedSeconds_ / 0.6f, 0.0f, 1.0f);
@@ -121,7 +123,8 @@ bool TitleScene::Update() {
 
 	Input* input = Input::GetInstance();
 	if (input->TriggerKey(DIK_RETURN) || input->TriggerKey(DIK_SPACE)) {
-		return true;
+		isStartRequested_ = true;
+		return;
 	}
 	if (input->IsTriggerMouse(0)) {
 		const Vector2& mousePosition = input->GetMousePosition();
@@ -129,9 +132,8 @@ bool TitleScene::Update() {
 		const float right = 640.0f + 125.5f * buttonScale_;
 		const float top = 490.0f + buttonOffsetY_ - 41.0f * buttonScale_;
 		const float bottom = 490.0f + buttonOffsetY_ + 41.0f * buttonScale_;
-		return mousePosition.x >= left && mousePosition.x <= right && mousePosition.y >= top && mousePosition.y <= bottom;
+		isStartRequested_ = mousePosition.x >= left && mousePosition.x <= right && mousePosition.y >= top && mousePosition.y <= bottom;
 	}
-	return false;
 }
 
 void TitleScene::Draw() {

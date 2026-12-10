@@ -269,6 +269,7 @@
     <ClInclude Include="BlockField.h" />
     <ClInclude Include="GameScene.h" />
     <ClInclude Include="MyMath.h" />
+    <ClInclude Include="Scene.h" />
     <ClInclude Include="TitleScene.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

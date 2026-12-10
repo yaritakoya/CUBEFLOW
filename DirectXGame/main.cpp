@@ -12,7 +12,7 @@ using namespace KamataEngine;
 int WINAPI WinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPSTR, _In_ int) {
 
 	// エンジンの初期化
-	KamataEngine::Initialize(L"LE3C_26_ヤリタ_コウヤ");
+	KamataEngine::Initialize(L"LE3C_26_ヤリタ_コウヤ_CUBEFLOW");
 
 	DirectXCommon* dxCommon = DirectXCommon::GetInstance();
 
@@ -20,7 +20,7 @@ int WINAPI WinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPSTR, _In_ int) {
 		TitleScene titleScene;
 		GameScene gameScene;
 		titleScene.Initialize();
-		bool isGameSceneActive = false;
+		Scene* activeScene = &titleScene;
 
 		// 右下から対角線の波で現れ、画面を覆った後に同じ順序で消える3Dタイル遷移。
 		struct TransitionTile {
@@ -101,11 +101,7 @@ int WINAPI WinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPSTR, _In_ int) {
 			}
 
 			if (isTransitioning) {
-				if (isGameSceneActive) {
-					gameScene.Update();
-				} else {
-					titleScene.Update();
-				}
+				activeScene->Update();
 				transitionTimer += 1.0f / 60.0f;
 				for (TransitionTile& tile : transitionTiles) {
 					if (!tile.transform) {
@@ -123,10 +119,10 @@ int WINAPI WinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPSTR, _In_ int) {
 				if (!isTransitioningOut && transitionTimer >= kTransitionPhaseDuration) {
 					if (isTransitioningToGame) {
 						gameScene.Initialize();
-						isGameSceneActive = true;
+						activeScene = &gameScene;
 					} else {
 						titleScene.Initialize();
-						isGameSceneActive = false;
+						activeScene = &titleScene;
 					}
 					isTransitioningOut = true;
 					transitionTimer = 0.0f;
@@ -137,35 +133,32 @@ int WINAPI WinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPSTR, _In_ int) {
 						gameScene.BeginStartCountdown();
 					}
 				}
-			} else if (isGameSceneActive) {
-				gameScene.Update();
-				if (gameScene.IsRetryRequested()) {
+			} else {
+				activeScene->Update();
+				const Scene::Request request = activeScene->GetRequest();
+				if (request == Scene::Request::Retry) {
 					isTransitioning = true;
 					isTransitioningOut = false;
 					isTransitioningToGame = true;
 					transitionTimer = 0.0f;
 					ResetTransitionTilesForFill();
-				} else if (gameScene.IsReturnToTitleRequested()) {
+				} else if (request == Scene::Request::ReturnToTitle) {
 					isTransitioning = true;
 					isTransitioningOut = false;
 					isTransitioningToGame = false;
 					transitionTimer = 0.0f;
 					ResetTransitionTilesForFill();
+				} else if (request == Scene::Request::StartGame) {
+					isTransitioning = true;
+					transitionTimer = 0.0f;
+					isTransitioningOut = false;
+					isTransitioningToGame = true;
+					ResetTransitionTilesForFill();
 				}
-			} else if (titleScene.Update()) {
-				isTransitioning = true;
-				transitionTimer = 0.0f;
-				isTransitioningOut = false;
-				isTransitioningToGame = true;
-				ResetTransitionTilesForFill();
 			}
 
 			dxCommon->PreDraw();
-			if (isGameSceneActive) {
-				gameScene.Draw();
-			} else {
-				titleScene.Draw();
-			}
+			activeScene->Draw();
 			if (isTransitioning) {
 				// シーンの深度を消してから3Dタイルを描き、常に最前面へ重ねる。
 				dxCommon->ClearDepthBuffer();

@@ -1,32 +1,35 @@
 #pragma once
 #include "BlockField.h"
 #include "KamataEngine.h"
+#include "Scene.h"
 #include <array>
 #include <vector>
 
 using namespace KamataEngine;
 
 // ゲームシーン
-class GameScene {
+class GameScene : public Scene {
 public:
 	enum class BlockAnimation { Wave, OddEven, Random, HalfFloor };
 
-	~GameScene();
+	~GameScene() override;
 
 	// 初期化
-	void Initialize();
+	void Initialize() override;
 
 	// 更新
-	void Update();
+	void Update() override;
+	Request GetRequest() const override {
+		if (isRetryRequested_) return Request::Retry;
+		if (isReturnToTitleRequested_) return Request::ReturnToTitle;
+		return Request::None;
+	}
 
 	// 画面遷移が完了した時点で開始演出を始める。
 	void BeginStartCountdown();
-	bool IsStartCountdownComplete() const { return isStartCountdownReady_ && !isStartCountdownActive_; }
-	bool IsReturnToTitleRequested() const { return isReturnToTitleRequested_; }
-	bool IsRetryRequested() const { return isRetryRequested_; }
 
 	// 描画
-	void Draw();
+	void Draw() override;
 
 private:
 	// ブロック配置と各ブロックの所有権は専用クラスに隠す。

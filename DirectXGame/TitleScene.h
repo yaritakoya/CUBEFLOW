@@ -1,16 +1,18 @@
 #pragma once
 
 #include "KamataEngine.h"
+#include "Scene.h"
 
 using namespace KamataEngine;
 
-class TitleScene {
+class TitleScene : public Scene {
 public:
-	~TitleScene();
+	~TitleScene() override;
 
-	void Initialize();
-	bool Update();
-	void Draw();
+	void Initialize() override;
+	void Update() override;
+	void Draw() override;
+	Request GetRequest() const override { return isStartRequested_ ? Request::StartGame : Request::None; }
 
 private:
 	Model* skySphere_ = nullptr;
@@ -32,4 +34,5 @@ private:
 	float titleOffsetY_ = 12.0f;
 	float buttonScale_ = 0.96f;
 	float buttonOffsetY_ = 10.0f;
+	bool isStartRequested_ = false;
 };
