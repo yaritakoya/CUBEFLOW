@@ -6,7 +6,6 @@
 
 namespace {
 constexpr uint32_t kBlocksPerLine = 10;
-constexpr float kBlockSpacing = 2.0f;
 constexpr float kLowGravityDuration = 1.5f;
 constexpr float kLowGravityCooldownDuration = 4.0f;
 constexpr float kInvincibilityBlinkDuration = 0.5f;
@@ -23,35 +22,6 @@ std::array<int, 4> GenerateProjectileIndices() {
 		indices[i] = index;
 	}
 	return indices;
-}
-
-void DeleteBlocks(std::vector<WorldTransform*>& blocks) {
-	for (WorldTransform* block : blocks) {
-		delete block;
-	}
-	blocks.clear();
-}
-
-void CreateBlockLine(std::vector<WorldTransform*>& blocks, bool isHorizontal, float fixedCoordinate) {
-	for (uint32_t i = 0; i < kBlocksPerLine; ++i) {
-		WorldTransform* block = new WorldTransform();
-		block->Initialize();
-		block->translation_.x = isHorizontal ? kBlockSpacing * i : fixedCoordinate;
-		block->translation_.y = isHorizontal ? fixedCoordinate : kBlockSpacing * i;
-		block->translation_.z = 0.0f;
-		block->matWorld_ = MakeAffineMatrix(block->scale_, block->rotation_, block->translation_);
-		block->TransferMatrix();
-		blocks.push_back(block);
-	}
-}
-
-template <typename DrawBlock>
-void DrawBlocks(const std::vector<WorldTransform*>& blocks, DrawBlock drawBlock) {
-	for (WorldTransform* block : blocks) {
-		if (block) {
-			drawBlock(block);
-		}
-	}
 }
 
 int GetPlayerSide(const Vector3& position) {
@@ -132,16 +102,7 @@ void GameScene::Release() {
 	delete timerBarSprite_;
 	timerBarSprite_ = nullptr;
 
-	for (std::vector<WorldTransform*>& worldTransformBlockLine : worldTransformBlocks_) {
-		for (WorldTransform* worldTransformBlock : worldTransformBlockLine) {
-			delete worldTransformBlock;
-		}
-	}
-	worldTransformBlocks_.clear();
-
-	DeleteBlocks(blockLine1_);
-	DeleteBlocks(blockLine2_);
-	DeleteBlocks(blockLine3_);
+	blockField_.Release();
 }
 
 void GameScene::StartPlayerDeath() {
@@ -199,21 +160,6 @@ void GameScene::SpawnDustPuff(const Vector3& position, size_t particleCount, flo
 		particle.transform.TransferMatrix();
 		if (++spawned >= particleCount) break;
 	}
-}
-
-// ブロックBの生成
-void GameScene::InitializeBlockLine1() {
-	CreateBlockLine(blockLine1_, true, 20.0f);
-}
-
-// ブロックCの生成
-void GameScene::InitializeBlockLine2() {
-	CreateBlockLine(blockLine2_, false, 20.0f);
-}
-
-// ブロックDの生成
-void GameScene::InitializeBlockLine3() {
-	CreateBlockLine(blockLine3_, false, -2.0f);
 }
 
 // 初期化
@@ -418,32 +364,7 @@ void GameScene::Initialize() {
 	skySphereTransform_.TransferMatrix();
 	skyTexture_ = TextureManager::Load("caveBrown.png");
 
-	// ブロックAの設定
-	const uint32_t kNumBlockVirtcal = 1;
-	const uint32_t kNumBlockHorizontal = 10;
-	const float kBlockWidth = 2.0f;
-
-	worldTransformBlocks_.resize(kNumBlockVirtcal);
-
-	for (uint32_t i = 0; i < kNumBlockVirtcal; i++) {
-		worldTransformBlocks_[i].resize(kNumBlockHorizontal);
-	}
-
-	// ブロックA生成
-	for (uint32_t i = 0; i < kNumBlockVirtcal; i++) {
-		for (uint32_t j = 0; j < kNumBlockHorizontal; j++) {
-			worldTransformBlocks_[i][j] = new WorldTransform();
-			worldTransformBlocks_[i][j]->Initialize();
-
-			worldTransformBlocks_[i][j]->translation_.x = kBlockWidth * j;
-			worldTransformBlocks_[i][j]->translation_.y = -2.0f;
-			worldTransformBlocks_[i][j]->translation_.z = 0.0f;
-
-			worldTransformBlocks_[i][j]->matWorld_ = MakeAffineMatrix(worldTransformBlocks_[i][j]->scale_, worldTransformBlocks_[i][j]->rotation_, worldTransformBlocks_[i][j]->translation_);
-
-			worldTransformBlocks_[i][j]->TransferMatrix();
-		}
-	}
+	blockField_.Initialize();
 
 	// 1番用の初期値
 	waveLine_ = 0;
@@ -460,11 +381,6 @@ void GameScene::Initialize() {
 	// 5番用の初期値
 	halfFloorTimer_ = 0.0f;
 	isHalfFloorLeft_ = true;
-
-	// ブロックB・C・Dを生成
-	InitializeBlockLine1();
-	InitializeBlockLine2();
-	InitializeBlockLine3();
 
 	// デバッグカメラ
 	debugCamera_ = new DebugCamera(1280, 720);
@@ -1009,9 +925,9 @@ void GameScene::Update() {
 	// ブロックA
 	// ============================================================
 
-	for (uint32_t i = 0; i < worldTransformBlocks_.size(); i++) {
-		for (uint32_t j = 0; j < worldTransformBlocks_[i].size(); j++) {
-			WorldTransform* worldTransformBlock = worldTransformBlocks_[i][j];
+	for (uint32_t i = 0; i < blockField_.MainLineCount(); i++) {
+		for (uint32_t j = 0; j < blockField_.MainBlockCount(i); j++) {
+			WorldTransform* worldTransformBlock = blockField_.MainBlockAt(i, j);
 
 			if (!worldTransformBlock) {
 				continue;
@@ -1037,7 +953,7 @@ void GameScene::Update() {
 			}
 
 			case BlockAnimation::OddEven: {
-				if (oddEvenLine_ == 0 && j > 0 && j + 1 < worldTransformBlocks_[i].size()) {
+				if (oddEvenLine_ == 0 && j > 0 && j + 1 < blockField_.MainBlockCount(i)) {
 					if (oddEvenTimer_ >= wavePreviewDelay && oddEvenTimer_ < wavePreviewDelay + 1.0f && j % 2 == 0) {
 						float localTime = oddEvenTimer_ - wavePreviewDelay;
 						scaleY = 1.0f + kBlockMotionScale * sinf(localTime * 3.141592f);
@@ -1086,8 +1002,8 @@ void GameScene::Update() {
 	// ブロックB
 	// ============================================================
 
-	for (uint32_t j = 0; j < blockLine1_.size(); j++) {
-		WorldTransform* block = blockLine1_[j];
+	for (uint32_t j = 0; j < blockField_.AdditionalBlockCount(0); j++) {
+		WorldTransform* block = blockField_.AdditionalBlockAt(0, j);
 
 		if (!block) {
 			continue;
@@ -1112,7 +1028,7 @@ void GameScene::Update() {
 		}
 
 		case BlockAnimation::OddEven: {
-			if (oddEvenLine_ == 1 && j > 0 && j + 1 < blockLine1_.size()) {
+			if (oddEvenLine_ == 1 && j > 0 && j + 1 < blockField_.AdditionalBlockCount(0)) {
 				if (oddEvenTimer_ >= wavePreviewDelay && oddEvenTimer_ < wavePreviewDelay + 1.0f && j % 2 == 0) {
 					float localTime = oddEvenTimer_ - wavePreviewDelay;
 					scaleY = 1.0f + kBlockMotionScale * sinf(localTime * 3.141592f);
@@ -1152,8 +1068,8 @@ void GameScene::Update() {
 	// ブロックC
 	// ============================================================
 
-	for (uint32_t i = 0; i < blockLine2_.size(); i++) {
-		WorldTransform* block = blockLine2_[i];
+	for (uint32_t i = 0; i < blockField_.AdditionalBlockCount(1); i++) {
+		WorldTransform* block = blockField_.AdditionalBlockAt(1, i);
 
 		if (!block) {
 			continue;
@@ -1178,7 +1094,7 @@ void GameScene::Update() {
 		}
 
 		case BlockAnimation::OddEven: {
-			if (oddEvenLine_ == 2 && i > 0 && i + 1 < blockLine2_.size()) {
+			if (oddEvenLine_ == 2 && i > 0 && i + 1 < blockField_.AdditionalBlockCount(1)) {
 				if (oddEvenTimer_ >= wavePreviewDelay && oddEvenTimer_ < wavePreviewDelay + 1.0f && i % 2 == 0) {
 					float localTime = oddEvenTimer_ - wavePreviewDelay;
 					scaleX = 1.0f + kBlockMotionScale * sinf(localTime * 3.141592f);
@@ -1218,8 +1134,8 @@ void GameScene::Update() {
 	// ブロックD
 	// ============================================================
 
-	for (uint32_t i = 0; i < blockLine3_.size(); i++) {
-		WorldTransform* block = blockLine3_[i];
+	for (uint32_t i = 0; i < blockField_.AdditionalBlockCount(2); i++) {
+		WorldTransform* block = blockField_.AdditionalBlockAt(2, i);
 
 		if (!block) {
 			continue;
@@ -1244,7 +1160,7 @@ void GameScene::Update() {
 		}
 
 		case BlockAnimation::OddEven: {
-			if (oddEvenLine_ == 3 && i > 0 && i + 1 < blockLine3_.size()) {
+			if (oddEvenLine_ == 3 && i > 0 && i + 1 < blockField_.AdditionalBlockCount(2)) {
 				if (oddEvenTimer_ >= wavePreviewDelay && oddEvenTimer_ < wavePreviewDelay + 1.0f && i % 2 == 0) {
 					float localTime = oddEvenTimer_ - wavePreviewDelay;
 					scaleX = 1.0f + kBlockMotionScale * sinf(localTime * 3.141592f);
@@ -1356,12 +1272,10 @@ void GameScene::Update() {
 	const float playerHalfWidth = worldTransform_.scale_.x;
 	const float playerHalfHeight = worldTransform_.scale_.y;
 	std::vector<WorldTransform*> collisionBlocks;
-	for (const std::vector<WorldTransform*>& line : worldTransformBlocks_) {
-		collisionBlocks.insert(collisionBlocks.end(), line.begin(), line.end());
+	collisionBlocks.reserve(blockField_.BlockCount());
+	for (size_t i = 0; i < blockField_.BlockCount(); ++i) {
+		collisionBlocks.push_back(blockField_.BlockAt(i));
 	}
-	collisionBlocks.insert(collisionBlocks.end(), blockLine1_.begin(), blockLine1_.end());
-	collisionBlocks.insert(collisionBlocks.end(), blockLine2_.begin(), blockLine2_.end());
-	collisionBlocks.insert(collisionBlocks.end(), blockLine3_.begin(), blockLine3_.end());
 	// 角で複数ブロックが重なった場合も解消できるよう、全ブロックを数回走査する。
 	for (int pass = 0; pass < 3; ++pass) {
 		for (WorldTransform* block : collisionBlocks) {
@@ -1480,19 +1394,8 @@ void GameScene::Update() {
 		block->matWorld_ = MakeAffineMatrix(block->scale_, rotatedRotation, rotatedTranslation);
 		block->TransferMatrix();
 	};
-	for (const std::vector<WorldTransform*>& line : worldTransformBlocks_) {
-		for (WorldTransform* block : line) {
-			ApplyStageRotation(block);
-		}
-	}
-	for (WorldTransform* block : blockLine1_) {
-		ApplyStageRotation(block);
-	}
-	for (WorldTransform* block : blockLine2_) {
-		ApplyStageRotation(block);
-	}
-	for (WorldTransform* block : blockLine3_) {
-		ApplyStageRotation(block);
+	for (size_t i = 0; i < blockField_.BlockCount(); ++i) {
+		ApplyStageRotation(blockField_.BlockAt(i));
 	}
 	// 判定に使う追従座標を描画用トランスフォームにも反映してから回転させる。
 	followHazardTransform_.translation_ = followHazardStagePosition_;
@@ -1584,21 +1487,11 @@ void GameScene::Draw() {
 		}
 	}
 
-	// ブロックA描画
-	for (std::vector<WorldTransform*>& worldTransformBlockLine : worldTransformBlocks_) {
-		for (WorldTransform* worldTransformBlock : worldTransformBlockLine) {
-			if (!worldTransformBlock) {
-				continue;
-			}
-
-			DrawBlock(worldTransformBlock);
-		}
+	// ブロック配置の内部コンテナには触れず、管理クラスの操作で描画する。
+	for (size_t i = 0; i < blockField_.BlockCount(); ++i) {
+		WorldTransform* block = blockField_.BlockAt(i);
+		if (block) DrawBlock(block);
 	}
-
-	// 追加ブロック列を描画
-	DrawBlocks(blockLine1_, DrawBlock);
-	DrawBlocks(blockLine2_, DrawBlock);
-	DrawBlocks(blockLine3_, DrawBlock);
 	if (modelPrediction_) {
 		for (size_t i = 0; i < predictionCount_; ++i) {
 			modelPrediction_->Draw(predictionTransforms_[i], camera_);

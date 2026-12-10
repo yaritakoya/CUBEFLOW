@@ -1,4 +1,5 @@
 #pragma once
+#include "BlockField.h"
 #include "KamataEngine.h"
 #include <array>
 #include <vector>
@@ -27,10 +28,9 @@ public:
 	// 描画
 	void Draw();
 
-	// ブロック用のワールドトランスフォーム
-	std::vector<std::vector<WorldTransform*>> worldTransformBlocks_;
-
 private:
+	// ブロック配置と各ブロックの所有権は専用クラスに隠す。
+	BlockField blockField_;
 	// 3Dモデルデータ
 	Model* skySphere_ = nullptr;
 	uint32_t skyTexture_ = 0;
@@ -176,13 +176,4 @@ private:
 	// 1番のアニメーションで現在動かしているブロック番号
 	//int waveIndex_ = 0;
 
-	// 追加ブロック列を生成
-	void InitializeBlockLine1();
-	void InitializeBlockLine2();
-	void InitializeBlockLine3();
-
-	// 追加ブロック列
-	std::vector<WorldTransform*> blockLine1_;
-	std::vector<WorldTransform*> blockLine2_;
-	std::vector<WorldTransform*> blockLine3_;
 };
